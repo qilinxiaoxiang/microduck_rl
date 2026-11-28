@@ -94,6 +94,19 @@ terms in tasks/mdp.py pack_thrust / pack_mass_ramp, wired by tasks/cmu_asbuilt.p
                             command above 0.1 m/s (mdp.cmd_progress; any model).
   --max-lr X                cap on the adaptive learning rate (any model).
 Walking command options of tasks/cmu_press_commands.py are added when that module exists (press_module()).
+Near-ball presses (that module's docstring; all off by default, cfg unchanged):
+  --near-press-share Q      (needs --settled-start-share > 0 and --press-path deployed) a share Q of the settled envs
+                            gets small moves only: vx +0.04-0.12 (no backward), vy +-0.04-0.10, wz +-0.15-0.50 in place,
+                            held 0.4-1.6 s after 0.5-2 s of quiet, through the deployed brain law; head on the look-down pose
+                            (neck -0.75, head pitch 0.5-1.45) with probability 0.7; reward near_pose pays holding a
+                            target pose that moves with the delivered twist and stops after release.
+  --near-pose-sigma M RAD   near_pose Gaussian widths (0.03 m, 0.10 rad); --near-pose-weight W (1.0, per s).
+  Metrics rows add near_share, near_pose_reward_per_s (window means of per-tick values) and near_presses_per_episode,
+  near_pos_err_m, near_yaw_err_rad (pose error 1 s after each release, over the window since the previous row);
+  run_record.json "press" records every near setting.
+  --near-stop-iter N / --near-stop-err M: at this run's iteration N (relative to its first, like --early-stop-iter),
+  if near_pos_err_m of the last metric row is missing or above M metres, stop, write FAILED and exit 2 (the stop on
+  the task metric inside the job; 0 = off, the default).
 
 Kaggle: `kaggle_job.py push scratch ...` (cmu/finetune/kaggle/README.md). kernel_entry.py passes --root, --gpu and
 --rate-per-hour; the last is accepted and ignored (no dollar cap on Kaggle; --max-hours is the cap).
@@ -351,6 +364,19 @@ def cap_learning_rate(alg, max_lr: float) -> None:
         g["lr"] = alg.learning_rate
 
 
+def near_stop_reason(stop_iter: int, stop_err: float, rel_iter: int, last_row) -> str | None:
+    """--near-stop-iter / --near-stop-err: None, or why the run stops at this iteration. Fires only at rel_iter ==
+    stop_iter (> 0), when near_pos_err_m of the last metric row is missing, not a number or above stop_err."""
+    if not stop_iter or rel_iter != stop_iter:
+        return None
+    e = (last_row or {}).get("near_pos_err_m")
+    if e is None or e != e:
+        return f"near_pos_err_m is missing in the last metric row (no near press was scored); limit {stop_err} m"
+    if e > stop_err:
+        return f"near_pos_err_m {e} m > {stop_err} m (the near-ball moves are not being learned)"
+    return None
+
+
 def fall_cost_term(env, term_name: str = "fell_over"):
     """1 / step_dt on the tick an env terminates by its fell_over termination (not on a tick that is also a time-out),
     else 0. The termination manager runs before the reward manager in the same step (mjlab ManagerBasedRlEnv.step),
@@ -391,6 +417,8 @@ def main(argv=None):
     ap.add_argument("--max-hours", type=float, required=True)
     ap.add_argument("--early-stop-iter", type=int, default=2000, help="0 = off")
     ap.add_argument("--early-stop-speed", type=float, default=0.03, help="m/s along the forward command")
+    ap.add_argument("--near-stop-iter", type=int, default=0, help="0 = off; relative to this run's first iteration")
+    ap.add_argument("--near-stop-err", type=float, default=0.06, help="m, near_pos_err_m of the last metric row")
     ap.add_argument("--gpu", default="?")
     ap.add_argument("--rate-per-hour", type=float, default=0.0, help="accepted for kernel_entry.py; unused")
     ap.add_argument("--device", default="cuda:0", help="torch/warp device (default cuda:0; cpu for a local smoke)")
@@ -595,6 +623,7 @@ def main(argv=None):
     record = dict(run_name=args.run_name, task=TASK, route="scratch (Pollen recipe unchanged)", model=args.model,
                   conditions=args.conditions, seed=args.seed, num_envs=args.num_envs, max_iters=args.max_iters, save_interval=args.save_interval,
                   max_hours=args.max_hours, early_stop=dict(iter=args.early_stop_iter, speed=args.early_stop_speed),
+                  near_stop=dict(iter=args.near_stop_iter, err_m=args.near_stop_err),
                   gpu=args.gpu, started=t0_iso)
     if init:
         record["route"] = "continue (Pollen recipe unchanged, from a finished run's checkpoint)"
@@ -655,6 +684,9 @@ def main(argv=None):
             twist = cm.get_term("twist")
             self.cmd_stats = getattr(twist, "tick_stats", None)  # heading_hold.py command only
             self.cwin = {}  # name -> [sum, count] of per-tick command stats
+            self.twist = twist
+            self.cwin_window = tuple(getattr(twist, "window_stats", ()))  # already window means: last value per row
+            self.clast = {}
             self.last_row = None
             self.first_it = 0  # this run's first iteration (source iteration + 1 after --init-checkpoint)
             self.saves = 0
@@ -674,6 +706,8 @@ def main(argv=None):
                         s = self.cwin.setdefault(k, [0.0, 0])
                         s[0] += val
                         s[1] += 1
+                        if k in self.cwin_window:
+                            self.clast[k] = val
                 return orig_step(rewards, dones, extras, intrinsic_rewards)
             self.logger.process_env_step = hooked_step
             orig_log = self.logger.log
@@ -697,7 +731,11 @@ def main(argv=None):
                            action_std=round(float(self.alg.get_policy().output_std.mean()), 4),
                            lr=self.alg.learning_rate, time=time.strftime("%Y-%m-%dT%H:%M:%S"),
                            **{k: round(s / c, 4) for k, (s, c) in self.cwin.items() if c})
-                self.cwin = {}
+                for k, val in self.clast.items():  # window statistics: the value at the row, then a new window
+                    row[k] = round(val, 4)
+                self.cwin, self.clast = {}, {}
+                if self.cwin_window:
+                    self.twist.reset_near_stats()
                 if pack:  # flight-pack state at this iteration (instantaneous, all envs)
                     u = self.env.unwrapped
                     lift = getattr(u, "_pack_thrust_lift", None)
@@ -720,6 +758,11 @@ def main(argv=None):
                     out["failed"] = True
                     out["stop"] = (f"early stop at iteration {it}: speed along the forward command {s} m/s < "
                                    f"{args.early_stop_speed} (the recipe learned to stand on this body)")
+            if not out["stop"]:
+                why = near_stop_reason(args.near_stop_iter, args.near_stop_err, it - self.first_it, self.last_row)
+                if why:
+                    out["failed"] = True
+                    out["stop"] = f"near stop at iteration {it}: {why}"
             if not out["stop"] and elapsed >= args.max_hours * 3600:
                 out["stop"] = f"wall cap {args.max_hours} h reached at iteration {it}"
             if out["stop"]:

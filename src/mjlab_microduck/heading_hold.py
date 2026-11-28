@@ -40,8 +40,24 @@ What still differs from the brain under law brain:
     here is a command offset the policy must walk against, not a correction of a real bias.
   - The heading source is the sim's true heading (aged 0 to 2 ticks); the robot's is the IMU yaw with its own noise and
     the servo-read drops.
-  - Only straight forward walks are held. The brain also holds heading on walking turns (target advancing at vtheta,
-    with the clamp anti-windup on the target) and on turns in place.
+  - Only straight forward walks are held here. The brain also holds heading on walking turns (target advancing at
+    vtheta, with the clamp anti-windup on the target) and on turns in place: BrainTurnLaw below is the whole law (walk
+    and in place, press and release), used by the settled-start presses of tasks/cmu_press_commands.py
+    (--press-path deployed). Those envs are taken out of this module's forward zero-turn bucket (_hold_excluded), so
+    one env never runs both laws.
+
+BrainTurnLaw (vectorised, one row per env; walk_wired.py smooth_walk_cmd then walk_brain.py Brain.step walk branch):
+  cmd_s += 0.2 (want - cmd_s), |cmd_s| < 1e-4 -> 0                              (walk_wired CMD_ALPHA, every tick)
+  moving = |(vx, vy)| > 1e-3; a tick with moving or |vtheta| > 1e-3:
+    no held heading yet: heading = yaw, i = 0
+    |vtheta| > 1e-3: heading = yaw + clip(wrap(heading + vtheta dt - yaw), -ARC_LEAD, ARC_LEAD)
+    else, the tick before turned: heading = yaw
+    err = wrap(heading - yaw); not turning: the integral with the anti-windup above
+    moving: base = trim + vtheta + KI i, clamp TURN_MAX 1.0; in place: base = vtheta, clamp spin_max (1.25)
+    turn = clip(base + KP err, +-clamp); moving and turning and clipped: heading = yaw + clip((turn - base) / KP,
+    min(0, err), max(0, err))
+  otherwise turn = 0 and the held heading is dropped.
+  The policy's twist = trained_command(vx_s, vy_s, turn): vx +-0.4, vy +-0.3, wz +-1.0 moving / +-1.25 in place.
 """
 from __future__ import annotations
 
@@ -59,6 +75,85 @@ BRAIN_TURN_MAX = 1.0  # walk_brain.py TURN_MAX = CMD_WZ_MAX (walking turn clamp 
 BRAIN_IMU_AGE_MAX = 2  # control ticks
 LAWS = ("p", "brain")
 HIST = BRAIN_IMU_AGE_MAX + 1
+CMD_ALPHA = 0.2  # walk_wired.py CMD_ALPHA: velocity command EMA per 20 ms tick
+CMD_SNAP = 1e-4  # walk_wired.py smooth_walk_cmd: |component| below this -> exactly 0
+BRAIN_ACTIVE = 1e-3  # walk_brain.py: moving = hypot(vx, vy) > 1e-3, a turn = |vtheta| > 1e-3
+BRAIN_ARC_LEAD = 0.35  # walk_brain.py ARC_LEAD
+BRAIN_SPIN_TURN_MAX = 1.25  # walk_brain.py SPIN_TURN_MAX (turn-in-place clamp; spin_boost default)
+BRAIN_SPIN_CMD_MAX = 1.25  # walk_brain.py SPIN_CMD_MAX (trained_command cap in place)
+BRAIN_CMD_VX_MAX, BRAIN_CMD_VY_MAX = 0.4, 0.3  # walk_brain.py CMD_VX_MAX, CMD_VY_MAX
+
+
+class BrainTurnLaw:
+    """The robot's command path from the requested (vx, vy, vtheta) to the policy's twist, one row per env (module
+    docstring). State: smoothed request, held heading (and whether one is held), heading integral, turning flag, trim
+    and the in-place clamp per env."""
+
+    def __init__(self, n: int, device):
+        self.cmd_s = torch.zeros(n, 3, device=device)
+        self.heading = torch.zeros(n, device=device)
+        self.has_heading = torch.zeros(n, dtype=torch.bool, device=device)
+        self.heading_i = torch.zeros(n, device=device)
+        self.turning = torch.zeros(n, dtype=torch.bool, device=device)
+        self.trim = torch.zeros(n, device=device)
+        self.spin_max = torch.full((n,), BRAIN_SPIN_TURN_MAX, device=device)
+        self.turn = torch.zeros(n, device=device)
+
+    def reset(self, ids) -> None:
+        self.cmd_s[ids] = 0.0
+        self.has_heading[ids] = False
+        self.heading_i[ids] = 0.0
+        self.turning[ids] = False
+        self.turn[ids] = 0.0
+
+    def smooth(self, ids, want: torch.Tensor) -> torch.Tensor:
+        """walk_wired.py smooth_walk_cmd (IMU never blind here)."""
+        cs = self.cmd_s[ids]
+        cs = cs + CMD_ALPHA * (want - cs)
+        cs = torch.where(cs.abs() < CMD_SNAP, torch.zeros_like(cs), cs)
+        self.cmd_s[ids] = cs
+        return cs
+
+    def law(self, ids, yaw: torch.Tensor, dt: float) -> torch.Tensor:
+        """walk_brain.py Brain.step walk branch on the smoothed request already in cmd_s; returns the policy twist."""
+        cs = self.cmd_s[ids]
+        vx, vy, vth = cs[:, 0], cs[:, 1], cs[:, 2]
+        moving = torch.hypot(vx, vy) > BRAIN_ACTIVE
+        turn_now = vth.abs() > BRAIN_ACTIVE
+        active = moving | turn_now
+        had = self.has_heading[ids]
+        h = torch.where(had, self.heading[ids], yaw)
+        i = torch.where(had, self.heading_i[ids], torch.zeros_like(yaw))
+        lead = wrap_to_pi(h + vth * dt - yaw)
+        h = torch.where(turn_now, yaw + lead.clamp(-BRAIN_ARC_LEAD, BRAIN_ARC_LEAD),
+                        torch.where(self.turning[ids], yaw, h))
+        err = wrap_to_pi(h - yaw)
+        trim = self.trim[ids]
+        i_new = (i + err * dt).clamp(-BRAIN_HEADING_I_MAX, BRAIN_HEADING_I_MAX)
+        u_new = trim + BRAIN_HEADING_KP * err + BRAIN_HEADING_KI * i_new
+        upd = ~turn_now & ((u_new.abs() < BRAIN_TURN_MAX) | (i_new.abs() < i.abs()))
+        i = torch.where(upd, i_new, i)
+        base = torch.where(moving, trim + vth + BRAIN_HEADING_KI * i, vth)
+        lim = torch.where(moving, torch.full_like(vth, BRAIN_TURN_MAX), self.spin_max[ids])
+        raw = base + BRAIN_HEADING_KP * err
+        turn = torch.maximum(torch.minimum(raw, lim), -lim)
+        sat = moving & turn_now & (raw != turn)
+        keep = torch.maximum(torch.minimum((turn - base) / BRAIN_HEADING_KP, err.clamp(min=0.0)), err.clamp(max=0.0))
+        h = torch.where(sat, yaw + keep, h)
+        turn = torch.where(active, turn, torch.zeros_like(turn))
+        self.heading[ids] = h
+        self.has_heading[ids] = active
+        self.heading_i[ids] = torch.where(active, i, self.heading_i[ids])
+        self.turning[ids] = active & turn_now
+        self.turn[ids] = turn
+        wz_max = torch.where(moving, torch.full_like(vth, BRAIN_TURN_MAX), torch.full_like(vth, BRAIN_SPIN_CMD_MAX))
+        return torch.stack([vx.clamp(-BRAIN_CMD_VX_MAX, BRAIN_CMD_VX_MAX), vy.clamp(-BRAIN_CMD_VY_MAX, BRAIN_CMD_VY_MAX),
+                            torch.maximum(torch.minimum(turn, wz_max), -wz_max)], dim=1)
+
+    def step(self, ids, want: torch.Tensor, yaw: torch.Tensor, dt: float) -> torch.Tensor:
+        """One control tick in the deployed order: smooth the request, then the brain's turn law."""
+        self.smooth(ids, want)
+        return self.law(ids, yaw, dt)
 
 
 class HeadingHoldVelocityCommand(VelocityCommandCommandOnly):
@@ -91,6 +186,11 @@ class HeadingHoldVelocityCommand(VelocityCommandCommandOnly):
         self._dt = float(dt)
         super().compute(dt)
 
+    def _hold_excluded(self, env_ids) -> torch.Tensor:
+        """Envs kept out of the forward zero-turn bucket (none here; the settled-start presses of
+        tasks/cmu_press_commands.py run their own command and BrainTurnLaw)."""
+        return torch.zeros(len(env_ids), dtype=torch.bool, device=self.device)
+
     def heading_used(self, ids=None) -> torch.Tensor:
         """The heading the law reads: true heading (law p), or the history slot of the env's age (law brain)."""
         if self.cfg.heading_hold_law == "p":
@@ -104,7 +204,7 @@ class HeadingHoldVelocityCommand(VelocityCommandCommandOnly):
         super()._resample_command(env_ids)
         cmd = self.vel_command_b[env_ids]
         bucket = (self.is_forward_env[env_ids] & ~self.is_standing_env[env_ids] & (cmd[:, 0] > 0.0)
-                  & (cmd[:, 1] == 0.0) & (cmd[:, 2] == 0.0))
+                  & (cmd[:, 1] == 0.0) & (cmd[:, 2] == 0.0)) & ~self._hold_excluded(env_ids)
         n = len(env_ids)
         q = float(self.cfg.rel_press_speed_envs)
         if q > 0.0:
