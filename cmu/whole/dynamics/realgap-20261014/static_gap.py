@@ -22,6 +22,7 @@ STAND = dict(HOME, right_ankle=-0.5403, left_ankle=0.5403, neck_pitch=0.5236, he
 MODELS = {  # mass model -> run config; 'v19' stays the default
     'v19': WHOLE / 'dynamics/v19-20261014/runs/const-bat90-sensor0-nocomp-seed0.config.json',
     'asbuilt': WHOLE / 'dynamics/asbuilt-20261015/asbuilt.config.json',  # D-007 bench backpack, 2026-10-15
+    'stock': WHOLE / 'dynamics/stock-20261128/stock.config.json',  # Pollen's official MJCF, no CMU masses
 }
 
 

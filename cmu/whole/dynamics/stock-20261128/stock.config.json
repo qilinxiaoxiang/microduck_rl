@@ -1,0 +1,26 @@
+{
+ "voltage": 5,
+ "kp": 200,
+ "current_limit": 1.47,
+ "duration": 30,
+ "command": [
+  0.3,
+  0,
+  0
+ ],
+ "action_delay_ticks": 1,
+ "remove_old_battery_kg": 0.0,
+ "mass_manifest": null,
+ "mass_parts": [],
+ "heading_hold": true,
+ "heading_gain": 2,
+ "heading_rate_limit": 0.8,
+ "sensor_delay_ticks": 0,
+ "prediction_fraction": 1.0,
+ "predict_heading": true,
+ "delay_compensation": "none",
+ "seed": 0,
+ "joint_noise": 0.0,
+ "name": "stock-official",
+ "about": "Pollen's official robot as the upstream MJCF builds it (no CMU mass manifest, no battery removal, no heel stop): the body the S1 stock-model control arm (bw-s1-stock-s1/s2) trained on. Added 2026-11-28 for battery-walk stage Y6."
+}
