@@ -527,8 +527,11 @@ def restart_if_idle():
     if running == "no":
         print("restart: no brain runs; the next command from the phone remote starts one with this policy")
         return
-    if mode not in ("monitor", "off", "stand"):  # the phone app's 停 writes {"mode": "stand"}
-        fail(f"not restarting: the brain's command is {cmd} (someone is driving); press 停 first, then rerun with --restart")
+    if mode not in ("monitor", "off", "stand"):  # the phone app's 停 writes monitor, off or a zero walk marked "stop"
+        fail(f"not restarting: the brain's command is {cmd}. If its last 2 s are zero velocity and no other session or "
+             "phone page drives it, write the stop yourself (ssh a7z, {\"mode\": \"monitor\"} into /tmp/duck_cmd.json) "
+             "and rerun with --restart. Do not ask Shawn to press 停 or to hold the duck: a restart keeps torque "
+             "(CURRENT-STATE.json brain_restart_keeps_torque)")
     suffix = "deploy" + datetime.datetime.now().strftime("%m%d-%H%M%S")
     ssh(f"~/duck-run.sh {suffix}")
     print(f"restart: brain restarted in monitor mode, log ~/duck-logs/duck_wired_log_{suffix}.jsonl")
