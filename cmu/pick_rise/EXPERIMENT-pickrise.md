@@ -12,7 +12,7 @@ One run, started from Balance stand with the orange ball 30-45 cm in front of th
 | stage | what runs | code |
 |---|---|---|
 | walk | step-look-step on rcn030_w918: burst, stop, look, until the ball is 18 cm ahead (+-2.5) | `steplook.py`, unchanged |
-| last cm | the seeing pick's own approach, as T2 ran it on the robot (2026-10/11): the head aims at the ball (only on a still body), short creeps and turns until the ball is inside the kneel's window (9.45 cm ahead +-1.2, +-1.5 sideways) | `seepick.py`, window moved to the kneel's |
+| last cm | the seeing pick's own approach, as T2 ran it on the robot (2026-10/11): the head aims at the ball (only on a still body), short creeps and turns until the ball is inside the kneel's window (7.85 cm ahead +-0.85, +-1.5 sideways; 9.45 +-1.2 until 2026-11-29) | `seepick.py`, window moved to the kneel's |
 | kneel | `{"mode": "seepick", "policy": "dk", "phase": 0.89, "rise_old": false}`: the new kneel (fa_s4 @ 5796, `seepickpix_dk61.onnx`) bends, bites, rises, and holds at phase 0.89 | walk_brain / walk_wired, unchanged |
 | hold | 5 s holding, then monitor (holds the pose, torque on), never stand61 | `seepick.py` hold-on |
 
@@ -70,10 +70,10 @@ Someone spots the duck on every run. Every run starts from Balance stand, never 
   the first time this aim runs on the 918 g body.
 - **Then:** creeps bring the ball into the window, and the run ends with "dry run: would pick at dx .. dy .. cm".
 - **Measure:** where the ball sits with a ruler: centre of the ball to the line between the toes. The kneel wants
-  9.5 cm.
+  7.85 cm (9.5 until 2026-11-29: the retrained kneel holds best nearer, EXPERIMENTS-20261128.md).
 - **Stop if:** the body rocks when the head goes down. That aim tipped the duck once, on 2026-11-06, after a turn.
 
-**P2 kneel alone** (locked; 5 runs): ball placed by hand 9.5 cm in front of the toe line, centred.
+**P2 kneel alone** (locked; 5 runs): ball placed by hand 7.85 cm in front of the toe line, centred.
 
     cmu/step/step.sh kneel
 

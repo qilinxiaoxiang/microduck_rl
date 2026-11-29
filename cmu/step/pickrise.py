@@ -34,8 +34,10 @@ import steplook as sl  # noqa: E402
 KNEEL_SLOT = "seepickpix_dk61.onnx"   # walk_brain.PICK_REVISIONS["dk"]
 POLICY = "dk"
 HOLD_S = 5.0               # s held at the hold phase before monitor (seepick.HOLD_MAX_S 10)
-KNEEL_X = 0.0945           # m ahead of the foot-frame origin: the kneel's best spot in sim (e2e.py --kneel-grid, fa_s4_5796)
-KNEEL_WIN_X = (-0.012, 0.012)   # m around KNEEL_X: its sim grid holds within about +-1.5 cm
+KNEEL_X = 0.0785           # m ahead of the foot-frame origin: rj_s4 @ 4496 holds 0.66-0.75 at 7-8 cm through the
+#                            robot's code (robot_kneel_check, 200 draws; 0.415 at fa_s4's 9.45). The window 7.0-8.7 cm
+#                            held 0.74, 0.655 with +-1.5 cm of error (EXPERIMENTS-20261128.md, 2026-11-29)
+KNEEL_WIN_X = (-0.0085, 0.0085)   # m around KNEEL_X: not nearer than 7.0 cm, the lowest look's picture edge (seepick.NEAR_LOOK_R)
 KNEEL_WIN_Y = 0.015        # m: its grid spans +-1.5 cm sideways
 NEAR_START = (0.06, 0.25)  # m: --kneel-only takes a ball this far ahead (the aim's lowest look sees 0.07-0.19)
 

@@ -18,12 +18,12 @@ that does not settle. Someone spots every run. Every run starts from Balance sta
 
 ## Which checkpoints
 
-Filled in once the evals are in. Until then, both rows are empty and nothing new is installed.
+Chosen 2026-11-29 from the sim evals (Results below). Nothing new is installed.
 
 | | run, checkpoint | file | sha | chosen because |
 |---|---|---|---|---|
-| X1 walker | | | | the fewest falls while walking and after stopping at mu 0.2 / 0.15, and no worse than rcn030 at mu 1.0 / 0.5 and under the servo-noise conditions |
-| X2 kneel | | | | the most held in robot_kneel_check, among those that pass the gate |
+| X1 walker | round 8 `rcs_l30` @ 1499 (`walk_step_r8/2026-11-28_21-00-56_rcs_l30`) | `cmu/step/models/round8/rcs_l30_1499.onnx` | abe78d556503 | the only round 8 run at most 2 of 20 falls in both mu 0.2 bursts (1 and 1; rcs_l45 1 and 4, rcs_w30 2 and 7, rcn030 8 and 12). Criteria: the fewest falls while walking and after stopping at mu 0.2 / 0.15, and no worse than rcn030 at mu 1.0 / 0.5 and under the servo-noise conditions |
+| X2 kneel | kneel_rj `rj_s3` @ 2750 (`kneel_rj/2026-11-29_02-33-10_rj_s3`) | `cmu/pick_rise/refine/models/rj_s3_2750.onnx` | a45c99dd58f4 | the most held in robot_kneel_check (0.39 of 200); **fails the gate** (below 0.50), so it stays held back. Criteria: the most held in robot_kneel_check, among those that pass the gate |
 
 ## X1: the walk on three floors
 
@@ -87,4 +87,73 @@ Afterwards: `step.sh stop`, `step.sh upload --exp x20261128 score-sheet.md video
 
 ## Results
 
-None yet.
+### Sim gates, 2026-11-29 (SIM ONLY)
+
+Run on the CPU while the GPU was lent out (`cmu/pick_rise/cpu_gates_20261129.sh`; results in
+`cmu/pick_rise/results/gates/rcs_l30_1499/` and `refine/results/robot_kneel*`). The GPU halves of the gates
+(the kneel grid and e2e.py on the RJ twin for the X2 / X3 pair) are not run yet.
+
+**X1, the walker: rcs_l30 @ 1499 passes, with one marginal case.** Falls while walking / after stopping, of 20
+(each case also has 5 falls in the open-loop Fixed stand before the walk, for both walkers):
+
+| floor mu | case | rcn030 | rcs_l30 @1499 |
+|---|---|---|---|
+| 1.0, 0.5 | stand, bursts 1.0 / 1.3 s | 0 | 0 |
+| 0.2 | burst 1.0 s | 2 / 6 | 0 / 1 |
+| 0.2 | burst 1.3 s | 2 / 10 | 1 / 0 |
+| 0.15 | burst 1.0 s | 2 / 9 | 0 / 4 |
+| 0.15 | burst 1.3 s | 4 / 7 | 0 / 5 |
+
+Servo noise (noise_eval, 40 runs a condition): no falls at clean, SN1-3 for either; bare floor 0 against rcn030's 2;
+worst_sn2 **25 against 24**, one more than rcn030 (both fail most runs in this stress case; within noise at n = 40,
+but the gate's letter says "no more"). Costs: bursts are shorter, 1.0 / 1.3 s go 3.8 / 5.0 cm at mu 1.0 (rcn030 5.2 /
+7.0) and 8 s walks 0.47 m (0.58); at mu 0.2 the upright bursts barely move (median 0.2 / -2.8 cm, rcn030 0.0 / 4.8).
+
+**X2, the kneel: fails the bar.** robot_kneel_check (the robot's code, rcn030 in stand61, 0 falls everywhere):
+
+| checkpoint | held, 40 draws | held, 200 draws |
+|---|---|---|
+| fa_s4 @ 5796 (the demo kneel) | 0.00 | |
+| rj @ 1298 / 2250 | 0.20 / 0.325 | |
+| **rj @ 2750** | 0.45 | **0.39** |
+| rj @ 2997 (last) | 0.325 | 0.315 |
+| rjb @ 1298 / 2000 | 0.05 / 0.25 | |
+| rjb @ 2500 (last save; rjb stopped at 2700 on a NaN in the critic obs) | 0.40 | 0.35 |
+
+Training side (kr_eval, RJ-RC twin, 512 kneels), rj @ 2997: held 0.50 (fa_s4 0.10); e2e.py with rcn030 0.54 success,
+3.1 % falls (fa_s4 0.10). The bite reward (rjb) did not help.
+
+**X3:** robot_kneel_check with rcs_l30 @ 1499 in stand61 and rj @ 2750: held 0.345 of 200, 0 falls (0.39 with
+rcn030). Fails with X2.
+
+### The gap is the ball distance (2026-11-29 evening, SIM ONLY)
+
+rj extended 2997 -> 4496 (`refine/queue_rj_ext.sh`; rjb dropped). At the check's default ball spot (9.45 cm, =
+`dockpick.DOCK_STOP`) it plateaued at 0.35-0.42 held of 200. The retrain moved the kneel's sweet spot closer; the
+check and the dock never followed. robot_kneel_check, rj_s4 @ 4496, 200 draws, spread +-1 cm, 0 falls in every row:
+
+| ball dx (cm) | 7.0 | **7.5** | 8.0 | 8.5 | 8.95 | 9.45 |
+|---|---|---|---|---|---|---|
+| held | 0.66 | **0.75** | 0.69 | 0.625 | 0.535 | 0.415 |
+
+At 7.5 cm: rj @ 2750 0.51, @ 3250 0.61, @ 4496 0.75 (the extension helped); with rcs_l30 @ 1499 in stand61 (X3) 0.755;
+spread +-2 cm 0.555. So X2's bar passes at 7.5 cm, **if the dock delivers the ball there**: the robot's dock stops at
+`DOCK_STOP` 9.45 cm, where this kneel holds 0.415. Not yet checked: the dock run through to the kneel with the stop
+moved (e2e through the robot code), and the kneel grid / e2e on the GPU for rj @ 4496 at the new spot.
+
+**Which knob, and the window (2026-11-29, SIM ONLY).** The demo does not use the learned dock (`dockpick.DOCK_STOP`):
+pickrise walks with steplook, then seepick's creeps bring the ball inside `pickrise.KNEEL_X` +- `KNEEL_WIN_X` (9.45
++- 1.2 cm, +- 1.5 sideways) and start the kneel. There is no robot-code sim of those creeps (brain_sim_check runs
+only dockpick's runtime), so this folds the window into robot_kneel_check instead: rj_s4 @ 4496 with rcs_l30 @ 1499
+in stand61, ball uniform over the window (both axes), 200 draws, 0 falls in every row:
+
+| window | held |
+|---|---|
+| now: 9.45 +- 1.2 cm | 0.395 |
+| 7.0-8.7 cm (centre 7.85 +- 0.85, sideways +- 0.85) | 0.74 |
+| same centre, +- 1.5 cm both ways (window plus ~0.65 cm of camera error) | 0.655 |
+
+The window can't be centred at 7.5 +- 1.2: the standing head's lowest look sees x 0.07-0.19 m (robot 2026-11-12),
+so a ball under 7 cm is out of the picture and seepick steps back. Proposed: `KNEEL_X = 0.0785`,
+`KNEEL_WIN_X = (-0.0085, 0.0085)`. Set in `pickrise.py` on Michael's OK (2026-11-29), not installed; next a P1 dry run on the robot (the "would pick at
+dx .. cm" line against a ruler) to show the creeps can stop the ball in 7.0-8.7 cm.
