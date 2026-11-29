@@ -146,7 +146,9 @@ assert.equal(a.pick.state, "done");
 assert.equal(a.pick.line, "Pick: dry run (nothing moved)");
 assert.match(readFileSync(runs, "utf8").trim().split("\n").at(-1), /^--dry-run$/);
 
-assert.equal(pickLine({result: "摔倒", why: "x"}), "Pick: fell · pickrun says: x");
+assert.equal(pickLine({result: "摔倒", why: "x"}), "Pick: fell · reason: x");
+assert.equal(pickLine({result: "没开始", why: "舵机没上力", why_en: "servo torque is off"}), "Pick: not started · reason: servo torque is off");
+assert.equal(pickLine({result: "中途停", why: "大脑切走了"}), "Pick: stopped midway · reason: see the run record");
 assert.ok(existsSync(fake));
 ctl.abort();
 await server.close();

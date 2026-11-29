@@ -82,7 +82,10 @@ export function pickLine(e) {
   if (e.ahead_cm != null) parts.push(`ball ${e.ahead_cm.toFixed(1)} cm ahead of the toes, ${Math.abs(e.left_cm ?? 0).toFixed(1)} cm ${(e.left_cm ?? 0) >= 0 ? "left" : "right"}`);
   if (e.jaw_deg != null) parts.push(`jaw ${e.jaw_deg.toFixed(1)} deg`);
   if (e.max_tilt_after_handback_deg != null) parts.push(`tilt after hand-back ${Math.round(e.max_tilt_after_handback_deg)} deg`);
-  if (e.why) parts.push(`pickrun says: ${e.why}`);
+  // the page is English: pickrun's own reasons are Chinese (written for the Mac terminal), so show why_en, or point at the record
+  if (e.why_en) parts.push(`reason: ${e.why_en}`);
+  else if (e.why && !/[㐀-鿿]/.test(e.why)) parts.push(`reason: ${e.why}`);
+  else if (e.why) parts.push("reason: see the run record");
   return parts.join(" · ");
 }
 const SSH_OPTS = ["-T","-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=2"];
