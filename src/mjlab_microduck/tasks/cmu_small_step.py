@@ -32,6 +32,13 @@ Weights stay 2.0 / 2.0 (microduck_velocity_env_cfg.py:342-345).
   0.03 < |c_xy| <= 0.20, base velocity in the command direction times dt over |c| dt), small_lift_share (share of
   those ticks with a foot in the air) and fall_share (fell_over terminations over all ended episodes in the window).
   Stop (FAILED, exit 2) at relative iteration N when small_disp_ratio < R, and at any row when fall_share > F.
+--step-patience P / --step-patience-warmup W / --step-min-delta D   (2026-11-29, off by default, independent of the
+  flags above) patience stop on small_disp_ratio through mjlab_microduck/train_checks.py: after W relative iterations
+  (300), the run stops when the best small_disp_ratio row of the last P iterations has not beaten the best row before
+  them by D (0.01); a metrics row is already a --metric-interval window, so no further smoothing. The stop is
+  STOPPED_PLATEAU, not FAILED: the worker saves and exports the newest iteration and ends DONE with that reason.
+  Rows with a non-finite small_disp_ratio are skipped. Divergence guard: a ratio 0.25 below this run's first row for P
+  iterations ends the run as STOPPED_DIVERGED (also exported).
 """
 from __future__ import annotations
 
@@ -161,6 +168,12 @@ def add_small_step_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--step-stop-ratio", type=float, default=0.2)
     parser.add_argument("--fall-stop-share", type=float, default=0.0,
                         help="stop at any metrics row whose fall_share exceeds this (0 = off)")
+    parser.add_argument("--step-patience", type=int, default=0,
+                        help="patience stop on small_disp_ratio: iterations without improvement (0 = off)")
+    parser.add_argument("--step-patience-warmup", type=int, default=300,
+                        help="relative iterations before the patience stop may fire (default 300)")
+    parser.add_argument("--step-min-delta", type=float, default=0.01,
+                        help="improvement of small_disp_ratio that counts for the patience stop (default 0.01)")
 
 
 def check_small_step_args(args) -> None:
@@ -181,6 +194,10 @@ def check_small_step_args(args) -> None:
         raise SystemExit("--step-stop-iter >= 0 and 0 < --step-stop-ratio < 1")
     if not 0.0 <= args.fall_stop_share < 1.0:
         raise SystemExit("--fall-stop-share is a share in [0, 1)")
+    if getattr(args, "step_patience", 0) < 0 or getattr(args, "step_patience_warmup", 0) < 0:
+        raise SystemExit("--step-patience and --step-patience-warmup are >= 0")
+    if getattr(args, "step_min_delta", 0.01) < 0.0:
+        raise SystemExit("--step-min-delta is >= 0")
 
 
 def apply_small_step_options(env_cfg, args) -> dict | None:
@@ -277,3 +294,16 @@ def step_stop_reason(args, rel_iter: int, row: dict) -> str | None:
         if r is None or r != r or r < args.step_stop_ratio:
             return f"small_disp_ratio {r} < {args.step_stop_ratio} at relative iteration {rel_iter} (no small steps)"
     return None
+
+
+def step_plateau_decision(args, rows: list[dict]) -> dict | None:
+    """--step-patience: rows are this run's metrics rows ({"iter", "small_disp_ratio", ...}, one per metric
+    interval). None when off, else train_checks.plateau_decision's record (stop None / "plateau" / "diverged")."""
+    if not getattr(args, "step_patience", 0):
+        return None
+    from mjlab_microduck import train_checks as tc
+    blocks = [dict(r, it=int(r["iter"])) for r in rows if "iter" in r]
+    blocks = [{k: (float("nan") if v is None else v) for k, v in b.items()} for b in blocks]
+    m = tc.parse_metric(f"small_disp_ratio:max:{args.step_min_delta}:0.25")
+    return tc.plateau_decision(blocks, [m], warmup=args.step_patience_warmup, patience=args.step_patience, smooth=1,
+                               min_finite=1)

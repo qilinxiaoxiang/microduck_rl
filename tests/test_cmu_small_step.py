@@ -104,6 +104,23 @@ def test_step_stop_reason():
     assert ss.step_stop_reason(a, 300, dict(small_disp_ratio=float("nan"), fall_share=0.0))
 
 
+def test_step_patience_is_off_by_default_and_leaves_old_flags_alone():
+    a = _args(step_stop_iter=300, step_stop_ratio=0.2, fall_stop_share=0.30)
+    assert a.step_patience == 0 and ss.step_plateau_decision(a, [dict(iter=6000, small_disp_ratio=0.1)]) is None
+    assert ss.step_stop_reason(a, 300, dict(small_disp_ratio=0.1, fall_share=0.0))  # unchanged
+
+
+def test_step_patience_bw_n2_v1_rows():
+    # bw-n2-v1 metrics.jsonl (mac-mini:~/code/microduck-train-aws/bw-n2-v1/out/runs/bw-n2-v1, 2026-11-28)
+    ratios = [0.1554, 0.1513, 0.12, 0.1448, 0.1331, 0.142, 0.1381]
+    rows = [dict(iter=6000 + 50 * k, small_disp_ratio=r) for k, r in enumerate(ratios)]
+    a = _args(step_patience=150, step_patience_warmup=150)
+    stops = [k for k in range(1, 8) if (ss.step_plateau_decision(a, rows[:k]) or {}).get("stop")]
+    assert stops and rows[stops[0] - 1]["iter"] == 6150
+    rising = [dict(iter=6000 + 50 * k, small_disp_ratio=0.15 + 0.03 * k) for k in range(20)]
+    assert all(not ss.step_plateau_decision(a, rising[:k])["stop"] for k in range(1, 21))
+
+
 def test_check_args():
     with pytest.raises(SystemExit):
         ss.check_small_step_args(_args(reset_action_std=0.5))  # needs --init-checkpoint
