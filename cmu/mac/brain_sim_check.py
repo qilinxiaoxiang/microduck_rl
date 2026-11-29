@@ -59,7 +59,7 @@ from static_gap import cfg, feet_flat_rot, setup, sole_points  # noqa: E402
 from walk_brain import IDS, IMU_MOUNT_QUAT, MOUNT_FIX, NAMES, VEL_UNIT, SIGN, Brain, apply_inverse, Breakaway, qmul, to_model, to_tick  # noqa: E402
 from walk_brain import STAND as BRAIN_STAND  # noqa: E402
 from battery import stop_command, stop_settled  # noqa: E402
-from walk_wired import HARD_MAX_ACTION, HARD_WINDOW, MAX_TILT_DEG, MAX_TILT_GP_DEG, MAX_TILT_SIT_DEG, OVER_LIMIT_TICKS  # noqa: E402
+from walk_wired import HARD_MAX_ACTION, HARD_WINDOW, MAX_TILT_DEG, MAX_TILT_GP_DEG, MAX_TILT_KNEEL_DEG, MAX_TILT_SIT_DEG, OVER_LIMIT_TICKS  # noqa: E402
 from walk_wired import QUACK_HEAD_S, quack_head_block, quack_head_pose  # noqa: E402
 from walk_wired import CMD_ALPHA, GripStop, hold_allowed  # noqa: E402
 from walk_wired import SP_DONE_PHASE  # noqa: E402
@@ -1012,6 +1012,33 @@ def sp_post(sp, window, stable_after, args):
                 stable_after_s=stable_after(sp.done_t, args.sp_at)[0])
 
 
+class VideoRec:
+    """--video FILE: a 25 fps mp4, side view tracking the trunk, with time, brain mode, tilt and (in a seepick) whether
+    the camera sees the object drawn on each frame."""
+
+    def __init__(self, m, trunk, path, label=""):
+        import cv2
+        self.cv2, self.label, self.trunk = cv2, label, trunk
+        self.r = mujoco.Renderer(m, 480, 640)
+        self.cam = mujoco.MjvCamera()
+        self.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+        self.cam.trackbodyid, self.cam.distance, self.cam.azimuth, self.cam.elevation = trunk, 0.55, 120.0, -18.0
+        self.w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 25, (640, 480))
+
+    def frame(self, d, t, mode, tilt, seen):
+        self.r.update_scene(d, camera=self.cam)
+        img = self.cv2.cvtColor(self.r.render(), self.cv2.COLOR_RGB2BGR)
+        put = lambda s, y, c=(255, 255, 255): self.cv2.putText(img, s, (10, y), self.cv2.FONT_HERSHEY_SIMPLEX, 0.55, c, 2)  # noqa: E731
+        put(self.label, 22)
+        put(f"t {t:5.2f} s  {mode}  tilt {tilt:4.1f} deg", 46)
+        if seen is not None:
+            put("camera: ball SEEN" if seen else "camera: ball not seen", 70, (80, 255, 80) if seen else (80, 80, 255))
+        self.w.write(img)
+
+    def close(self):
+        self.w.release()
+
+
 class SpTrace:
     """--sp-trace FILE: per seepick tick the 61 obs and 14 actions the policy saw and gave (captured at the ONNX call),
     the goals written, the true joint positions after the tick's physics (Brain order), trunk height and tilt, lip and
@@ -1430,6 +1457,7 @@ def run(args):
     settled_at = None
     if STORY is not None:  # fullflow_sim.py: a scripted scene drives the commands and records the video
         STORY.setup(m, d, sp, args, trunk)
+    video = VideoRec(m, trunk, args.video, args.video_label) if args.video else None
     for tick in range(int(T / 0.02)):
         t = tick * 0.02
         # what the sensors report, in commanded (encoder) frame and the BNO's own frame
@@ -1605,6 +1633,8 @@ def run(args):
                         guard["clipped"] += 1
                 max_tilt = {"groundpick": MAX_TILT_GP_DEG, "seepick": MAX_TILT_GP_DEG,
                             "sit": args.max_tilt_sit}.get(brain.mode, MAX_TILT_DEG)
+                if brain.mode == "seepick" and brain.sp_policy == walk_brain.PICK_REVISIONS["dk"]:
+                    max_tilt = MAX_TILT_KNEEL_DEG
                 if why is None and info["gb"][2] > -math.cos(math.radians(max_tilt)):
                     if args.hold and est.e > 0.3:
                         guard["tilt_skipped"] += 1
@@ -1737,6 +1767,9 @@ def run(args):
             sp.observe(t, brain, info, tilt, tz)
         if sp_trace is not None:
             sp_trace.row(t, brain, info, goal, m, d, sp, qa, z0, names, tilt, tz)
+        if video is not None and tick % 2 == 0:
+            pix = getattr(sp, "pix", None) if sp is not None else None
+            video.frame(d, t, brain.mode, tilt, None if pix is None or sp.switched is None else bool(pix.seen))
         if STORY is not None:
             STORY.after(t, brain, info, tilt)
             if STORY.done:
@@ -1806,6 +1839,8 @@ def run(args):
         if (tilt > (80 if low else 45) and not carried) or d.xpos[trunk, 2] < (0.03 if brain.mode in ("sit", "seepick") else 0.04):
             fell, fall_dir = round(t, 2), _lean_dir(R)
             break
+    if video is not None:
+        video.close()
     if gp_at is not None:
         gp["end_tilt"] = round(tilt, 1)
 
@@ -1871,7 +1906,8 @@ def run(args):
                 quack_peak_tilt={str(k): round(max(h[1] for h in window(k, k + QUACK_HEAD_S + 1.0)), 1) for k in quack_ok},
                 seepick=None if sp is None else dict(sp.summary(brain), post_handback=sp_post(sp, window, stable_after, args), guard=dict(
                     wired=bool(args.wired_guards), stop_at=guard["stop"], why=guard["why"], clipped_ticks=guard["clipped"],
-                    hard_max_action=args.hard_max_action, max_tilt_deg=MAX_TILT_GP_DEG)),
+                    hard_max_action=args.hard_max_action,
+                    max_tilt_deg=MAX_TILT_KNEEL_DEG if args.sp_policy == "dk" else MAX_TILT_GP_DEG)),
                 groundpick=None if gp_at is None else dict(gp, at=gp_at, phase=args.gp_phase, hold_s=args.gp_hold_s,
                                                            done_at=round(gp_done_at, 2)),
                 head=None if not (args.head_yaw or args.head_pitch is not None or args.neck_pitch is not None) else dict(head_yaw=args.head_yaw, head_pitch=args.head_pitch, neck_pitch=args.neck_pitch,
@@ -2241,6 +2277,8 @@ def main():
                     help="start the trained close (0.34->0.40) at the first beak-object touch when it comes earlier "
                          "(study of the close timing; the deployed timeline is walk_brain.SP_JAW)")
     sp.add_argument("--sp-trace", default=None, help="write SpTrace rows (61 obs, 14 actions, goals, joints, beak) per seepick tick")
+    ap.add_argument("--video", default=None, help="write an mp4 of the run (25 fps, side view tracking the trunk; MUJOCO_GL=egl headless)")
+    ap.add_argument("--video-label", default="", help="text drawn in the video's top line")
     sp.add_argument("--sp-cone", choices=("pyramidal", "elliptic"), default="pyramidal",
                     help="MuJoCo friction cone of the whole model (the as-built MJCF compiles pyramidal; the training env runs elliptic)")
     sp.add_argument("--sp-impratio", type=float, default=None,

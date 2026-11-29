@@ -855,6 +855,17 @@ for _tag, _noise in _WS_RC.items():
         runner_cls=WalkStepResidualRunner,
     )
 
+from .cmu_walk_step_env_cfg import SLIP_FOOT_FRICTION as _WS_SLIP_MU, SLIP_VARIANTS as _WS_SLIP
+
+for _tag, _noise in _WS_SLIP.items():
+    register_mjlab_task(
+        task_id=f"Mjlab-WalkStep-{_tag}-FromWalk61-MicroDuck-CMU-Current",
+        env_cfg=make_walk_step_env_cfg(noise=_noise, robot_conditions=True, foot_friction=_WS_SLIP_MU),
+        play_env_cfg=make_walk_step_env_cfg(play=True, noise=_noise, robot_conditions=True, foot_friction=_WS_SLIP_MU),
+        rl_cfg=walk_step_rl_cfg(MicroduckRlCfg, 0.15),
+        runner_cls=WalkStepResidualRunner,
+    )
+
 # CMU current-body ground pick and sit-stand (cmu_skill_env_cfg.py): Pollen's skill cfgs with only the body swapped.
 from .cmu_skill_env_cfg import register_cmu_skill_tasks
 register_cmu_skill_tasks(MicroduckOnPolicyRunner)
@@ -1115,4 +1126,68 @@ for _cond in ("SN1", "RC", "RCSNR13"):
         rl_cfg=_dc.replace(kneel_rise_rl_cfg(MicroduckStaticGraspRlCfg, dockfit=True, ball_only=True),
                            experiment_name="kneel_full", run_name="kneel_full", max_iterations=500),
         runner_cls=KneelFullRunner,
+    )
+
+# The robot's jaw (2026-11-28, cmu/pick_rise/refine/JAW-RETRAIN-PLAN.md). Through the robot's code the kneel fa_s4 @ 5796
+# holds 0 of 34 kneels against 0.52 in training: the training mouth squeezes at 1.0 N m/rad up to 0.5 N m, the robot's
+# ID15 (mode 5, kP 200, Goal Current 150 mA) at ~0.55 N m/rad up to 0.055 N m. RJ = the jaw ported: the BAM xl330 m6
+# at kP 200 x U(0.9, 1.1) with a 120-180 mA current limit and the body servos' delay and supply, the goal as walk_brain
+# writes it (rest 2 deg from closed, grip 3 deg past it from the end of the close), and the kneel tilt guard
+# (walk_wired.MAX_TILT_KNEEL_DEG) as the fall termination. RJB adds the deep-bite term (mdp.bite_depth_track).
+#   KneelFull-RJ[B]-<COND>               : fine-tunes of fa_s4 @ 5796, staged as fa (SN1 -> RC -> RCSNR13)
+#   KneelRise-DockFitC-Ball-RJ-<COND>    : the eval twins (kr_eval / e2e), no hand-off starts
+from mjlab.managers import TerminationTermCfg as _TermCfg
+from mjlab_microduck.actuator.friction_dr_bam import RobotJawBamActuatorCfg as _JawCfg
+from mjlab_microduck.robot.ground_grasp import MOUTH_JOINT as _MOUTH_JOINT
+from mjlab.managers import RewardTermCfg as _RewTermCfg
+from .mdp import RobotMouthScheduleActionCfg as _RobotMouthCfg
+from .mdp import bite_depth_track as _bite_depth_track
+
+RJ_KP = 200.0                   # jaw_ctl.KP_JAW
+RJ_KP_SCALE = (0.9, 1.1)
+RJ_CURRENT_A = (0.12, 0.18)     # jaw_ctl.GOAL_CURRENT_MA = 150
+RJ_MAX_TILT_DEG = 65.0          # walk_wired.MAX_TILT_KNEEL_DEG
+RJB_BITE_WEIGHT = 20.0
+
+
+def apply_robot_jaw(cfg, bite: bool = False):
+    import math as _math
+    robot = cfg.scene.entities["robot"] = _copy.deepcopy(cfg.scene.entities["robot"])
+    body, mouth = robot.articulation.actuators
+    assert mouth.target_names_expr == (_MOUTH_JOINT,), mouth
+    kw = {f.name: getattr(body, f.name) for f in _dc.fields(body) if f.init}
+    kw.update(target_names_expr=mouth.target_names_expr, kp_fw=RJ_KP, kp_scale_range=RJ_KP_SCALE,
+              current_range_a=RJ_CURRENT_A)
+    robot.articulation.actuators = (body, _JawCfg(**kw))
+    old = cfg.actions["mouth"]
+    cfg.actions["mouth"] = _RobotMouthCfg(**{f.name: getattr(old, f.name) for f in _dc.fields(old) if f.init})
+    fell = cfg.terminations["fell_over"]
+    cfg.terminations["fell_over"] = _TermCfg(func=fell.func, time_out=fell.time_out,
+                                             params=dict(fell.params, limit_angle=_math.radians(RJ_MAX_TILT_DEG)))
+    if bite:
+        m = cfg.actions["mouth"]
+        cfg.rewards["bite_depth"] = _RewTermCfg(func=_bite_depth_track, weight=RJB_BITE_WEIGHT,
+                                                params={"command_name": "twist", "phase_start": m.close_start,
+                                                        "phase_end": m.close_end})
+    return cfg
+
+
+for _arm, _bite in (("RJ", False), ("RJB", True)):
+    for _cond in ("SN1", "RC", "RCSNR13"):
+        register_mjlab_task(
+            task_id=f"Mjlab-KneelFull-{_arm}-{_cond}-MicroDuck-CMU-Current",
+            env_cfg=apply_robot_jaw(_kneel_full_cfg(_cond), _bite),
+            play_env_cfg=apply_robot_jaw(_kneel_full_cfg(_cond, play=True), _bite),
+            rl_cfg=_dc.replace(kneel_rise_rl_cfg(MicroduckStaticGraspRlCfg, dockfit=True, ball_only=True),
+                               experiment_name="kneel_rj", run_name="kneel_rj", max_iterations=500),
+            runner_cls=KneelFullRunner,
+        )
+for _cond in ("SN1", "RC"):
+    register_mjlab_task(
+        task_id=f"Mjlab-KneelRise-DockFitC-Ball-RJ-{_cond}-MicroDuck-CMU-Current",
+        env_cfg=apply_robot_jaw(_kneel_cfg(_cond)),
+        play_env_cfg=apply_robot_jaw(_kneel_cfg(_cond, play=True)),
+        rl_cfg=_dc.replace(kneel_rise_rl_cfg(MicroduckStaticGraspRlCfg, dockfit=True, ball_only=True),
+                           experiment_name="kneel_rj", run_name="kneel_rj", max_iterations=750),
+        runner_cls=KneelRiseSightedFromRiseRunner,
     )

@@ -339,6 +339,34 @@ Ball distance swept 6.5-10.5 cm (16 runs each): held 0 everywhere. What was rule
 `PixCamera`, fitted to the U20CAM mount. Compare the two on the same head and trunk poses. Robot frames from a held
 bow would settle it. Until then the robot demo's kneel blocks stay locked (`cmu/pick_rise/EXPERIMENT-pickrise.md`).
 
+### Correction (2026-11-28): the gap is the jaw, not the camera
+
+Same 40 draws as `robot_kneel_check.py` (fa_s4_5796), with `--sp-trace` per run, against 256 episodes of the RC
+training twin (`kneel_video.py`, e2e's walk DR and IMU):
+
+| | training (RC) | robot code |
+|---|---|---|
+| ball visible at the hand-over | 0.66 | 0.71 |
+| visible frames in the descent (phase < 0.3) | 0.36 | 0.47 |
+| head pitch at the hand-over, p50 | 1.44 | 1.38 |
+| max tilt p50 / p90 | 52 / 56 deg | 54 / 56 deg |
+| jaw at phase 0.40 / settled | +0.02 / -0.07 rad | +0.21 / -0.035 rad |
+| held | 0.52 | 0 of 34 kneels |
+
+- **The camera is not it.** With the gate's camera (not `--sp-pix-nominal`, which gave the 2-3 frames above) the ball is
+  seen as often as in training. Every actor obs dimension sits inside training's p2-p98 through the descent, except the
+  phase clock (one tick ahead) and the tick-0 action slots.
+- **The jaw is.** The runtime jaw (ID15 mode 5, KP 200, 150 mA) closes ~0.1-0.15 s later than the training mouth and
+  squeezes half as far; the beak reaches the ball (0.1-0.8 cm) and presses the floor at 3-10 N, but only 2 of 34 ever
+  pinch. Diagnostic only, `--sp-jaw-kp 800 --sp-jaw-current 600`: **12 of 34 held** (12 of 27 that did not trip the
+  guard, 0.44 vs training's 0.52). 150 mA is the servo's EEPROM ceiling, so the fix is on the training side: the
+  kneel's mouth actuator has to close like the real jaw.
+- **The 55 deg tilt guard** stops 7-8 of 34 kneels. Training has no such guard and its own p90 tilt is 56 deg.
+- **6 of 40 runs fall before the kneel**, in the open-loop Fixed stand at 0.9-1.3 s, before any policy acts (b2 in the
+  walk slots falls on the same seeds). A start-state artefact of the harness, not the kneel.
+
+Videos: `~/Downloads/kneel_gap/` (`kneel_video.py` for training, `brain_sim_check.py --video` for the robot code).
+
 ## Files
 
 - tasks (`src/mjlab_microduck/tasks/__init__.py`, end): `KneelRise-DockFitC-Ball-<COND>-...-Current` (eval twins and

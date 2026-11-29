@@ -7807,6 +7807,55 @@ class MouthScheduleAction(_ActionTerm):
         self._target[env_ids, 0] = cfg.closed_rad
 
 
+@_dataclass(kw_only=True)
+class RobotMouthScheduleActionCfg(MouthScheduleActionCfg):
+    """The jaw goal as the robot writes it (walk_brain.seepick_jaw through jaw_ctl.goal_tick): degrees from the CAD
+    closed reference zero_rad, never below rest_rad before close_end (a goal on the closed stop keeps the
+    current-limited servo pushing), then grip_rad (jaw_ctl.SQUEEZE_DEG) from close_end on. The open angle and the
+    close timeline are MouthScheduleActionCfg's (walk_brain.SP_JAW copies them)."""
+
+    zero_rad: float = 0.0
+    rest_rad: float = 0.0349     # walk_brain.SP_JAW_REST_DEG = 2
+    grip_rad: float = -0.0524    # jaw_ctl.SQUEEZE_DEG = -3
+
+    def build(self, env: ManagerBasedRlEnv) -> "RobotMouthScheduleAction":
+        return RobotMouthScheduleAction(self, env)
+
+
+class RobotMouthScheduleAction(MouthScheduleAction):
+    cfg: RobotMouthScheduleActionCfg
+
+    def target(self) -> torch.Tensor:
+        cfg = self.cfg
+        phase = _gp_phase(self._env, cfg.command_name)
+        end = cfg.close_end + self._shift
+        frac = mouth_schedule_fraction(phase, cfg.open_start, cfg.open_end, cfg.close_start + self._shift, end)
+        ramp = torch.clamp(cfg.zero_rad + frac * (self._open - cfg.zero_rad), min=cfg.rest_rad)
+        return torch.where(phase >= end, torch.full_like(ramp, cfg.grip_rad), ramp)
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        super().reset(env_ids)
+        self._target[slice(None) if env_ids is None else env_ids, 0] = self.cfg.rest_rad
+
+
+def bite_depth_track(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    std: float = 0.008,
+    phase_start: float = 0.34,
+    phase_end: float = 0.40,
+    asset_name: str = "object",
+) -> torch.Tensor:
+    """exp(-|object centre - pad midpoint|^2 / std^2) while the jaw closes (phase_start..phase_end), 0 outside: a deep
+    bite for the robot's weak jaw (0.055 N m holds a ball between the pads, not on the lips). Paid only inside the
+    close window, which no policy can stretch (the phase clock is the command's), so arriving early buys nothing."""
+    obj: Entity = env.scene[asset_name]
+    d2 = (obj.data.root_link_pos_w - _gg_grasp_point(env)).square().sum(-1)
+    phase = _gp_phase(env, command_name)
+    gate = ((phase >= phase_start) & (phase < phase_end)).float()
+    return gate * torch.exp(-d2 / std**2)
+
+
 def _gg_object_half(env: ManagerBasedRlEnv, asset_name: str) -> torch.Tensor:
     """(num_envs, 3) half-extents of the object's (single, box) geom — per env once dr.geom_size expanded it."""
     obj: Entity = env.scene[asset_name]

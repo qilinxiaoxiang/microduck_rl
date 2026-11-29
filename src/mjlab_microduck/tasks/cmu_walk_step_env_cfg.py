@@ -115,6 +115,11 @@ CAPS = (0.05, 0.10, 0.15, 0.20, 0.30)              # rad per joint
 NOISE_VARIANTS = {"SN3": (3, 3), "SNR13": (1, 3)}
 # round 6: main's robot conditions (robot_conditions.py), alone and with servo position read noise drawn in [1, 3]
 RC_VARIANTS = {"RC": None, "RCSNR13": (1, 3)}
+# round 8 (2026-11-28): rcn030 (RCSNR13, cap 0.30) fell after 13-17 of 20 bursts at floor mu 0.2 in the robot's brain sim
+# (b2: none) and fell forward after stopping on Ryan's wooden floor; FOOT_FRICTION never went below 0.6. The feet have
+# contact priority 1, so this range is the foot-floor friction itself.
+SLIP_FOOT_FRICTION = (0.2, 1.3)
+SLIP_VARIANTS = {"RCSNR13-Slip": (1, 3)}
 L1 = 0.1
 INIT_STD = 0.05
 LEARNING_RATE = 3e-4
@@ -122,7 +127,7 @@ MAX_ITERATIONS = 1000
 
 
 def make_walk_step_env_cfg(variant: str = CURRENT, play: bool = False, noise=(SERVO_NOISE_LEVEL, SERVO_NOISE_LEVEL),
-                           robot_conditions: bool = False):
+                           robot_conditions: bool = False, foot_friction=FOOT_FRICTION):
     """The step task on `variant`, timed as the robot's brain. noise (lo, hi): servo noise level, fixed when lo == hi,
     else drawn per env at every reset (servo_noise.apply_servo_noise_range).
     robot_conditions=False: rounds 1-5 (cmu/step/RESULTS.md) trained without main's default -CMU-Current robot
@@ -131,7 +136,7 @@ def make_walk_step_env_cfg(variant: str = CURRENT, play: bool = False, noise=(SE
     robot_conditions=True (round 6, the -RC- tasks): main's conditions as they are (leg-speed gyro noise, joint_vel
     Gaussian 0.5, gravity noise, joint_pos one tick old, 4 % dropped reads, BAM friction x1.0-1.5); this task's own
     drop range, joint friction and joint_vel noise are then not applied, and `noise` (None for none) adds servo position
-    read noise only."""
+    read noise only. foot_friction: the foot-floor friction range (SLIP_FOOT_FRICTION for the -Slip- tasks)."""
     cfg = make_cmu_velocity_env_cfg(variant, play=play, robot_conditions=robot_conditions)
     _collapse_curricula_to_final(cfg)
     cfg.curriculum.pop("standing_envs", None)      # edits the velocity command's standing share
@@ -176,7 +181,7 @@ def make_walk_step_env_cfg(variant: str = CURRENT, play: bool = False, noise=(SE
                                        params={"limit": STEP_OVER_LIMIT})
     r["fall"] = RewardTermCfg(func=envs_mdp.is_terminated, weight=FALL_WEIGHT)
     _runtime_loop(cfg)
-    _narrow_randomisation(cfg)
+    _narrow_randomisation(cfg, foot_friction)
     if robot_conditions:
         if noise is not None:
             apply_servo_noise_range(cfg, noise[0], int(noise[1]), vel=False)
@@ -202,7 +207,7 @@ def _runtime_loop(cfg) -> None:
         terms[name].delay_min_lag = terms[name].delay_max_lag = lag
 
 
-def _narrow_randomisation(cfg) -> None:
+def _narrow_randomisation(cfg, foot_friction=FOOT_FRICTION) -> None:
     ev = cfg.events
     if "base_com" in ev:
         ev["base_com"].params["ranges"] = dict(BASE_COM)
@@ -216,7 +221,7 @@ def _narrow_randomisation(cfg) -> None:
         if "max_angle_deg" in term.params:
             term.params = {**term.params, "max_angle_deg": IMU_MISALIGN_DEG}
     if "foot_friction" in ev:
-        ev["foot_friction"].params["ranges"] = FOOT_FRICTION
+        ev["foot_friction"].params["ranges"] = foot_friction
 
 
 def walk_step_rl_cfg(base, cap: float):

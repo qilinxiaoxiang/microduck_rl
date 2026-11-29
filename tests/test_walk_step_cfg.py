@@ -208,3 +208,15 @@ def test_rc_variants_use_main_robot_conditions():
         assert isinstance(t["joint_pos"].noise, EpisodeScaledUniformNoiseCfg) == (noise is not None)
     for tag in ws.RC_VARIANTS:
         assert f"Mjlab-WalkStep-{tag}-FromWalk61-MicroDuck-CMU-Current" in list_tasks()
+
+
+def test_slip_variant_trains_slippery_feet_and_nothing_else():
+    """round 8: the -Slip- task is RCSNR13 with the foot-floor friction widened down to 0.2"""
+    base = ws.make_walk_step_env_cfg(noise=(1, 3), robot_conditions=True)
+    for tag, noise in ws.SLIP_VARIANTS.items():
+        assert f"Mjlab-WalkStep-{tag}-FromWalk61-MicroDuck-CMU-Current" in list_tasks()
+        cfg = ws.make_walk_step_env_cfg(noise=noise, robot_conditions=True, foot_friction=ws.SLIP_FOOT_FRICTION)
+        assert cfg.events["foot_friction"].params["ranges"] == ws.SLIP_FOOT_FRICTION
+        assert ws.SLIP_FOOT_FRICTION[0] <= 0.2 < ws.FOOT_FRICTION[0]
+        assert base.events["foot_friction"].params["ranges"] == ws.FOOT_FRICTION
+        assert set(cfg.rewards) == set(base.rewards) and set(cfg.events) == set(base.events)

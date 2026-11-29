@@ -537,6 +537,9 @@ def hard_limit(hard_max_action, hard_max_action_sit, mode, getup):
 MAX_WALK_ACTION = 1.8  # Shawn 2026-10-15: the as-built simulation peaks at 1.64 rad in a normal 0.25 m/s gait
 MAX_TILT_DEG = 30.0
 MAX_TILT_GP_DEG = 55.0  # the ground-pick crouch pitches the trunk 35 deg in the as-built sim (2026-10-16)
+# The dk kneel (seepickpix_dk61) bows 44-56 deg by design (training p50 52, p90 56): at 55 the stop fired mid-bow and its
+# switch to STAND was the fall in 7-8 of 34 robot-code kneels; at 65 none fell (2026-11-28, cmu/pick_rise/refine/REFINE.md)
+MAX_TILT_KNEEL_DEG = 65.0
 MAX_TILT_SIT_DEG = 30.0  # sit and stand-up peak at 10.3-11.4 deg in the plugged as-built sim at 7.0 V (2026-10-20)
 QUACK_JAW_DEG = 15.0  # jaw opening for a quack; jaw_limits still caps it by the head pose
 QUACK_S = 0.4
@@ -891,6 +894,8 @@ def main():
     ap.add_argument("--jaw-kp", type=int, default=jaw_ctl.KP_JAW, help="ID15 position P gain in mode 5")
     ap.add_argument("--max-tilt-gp", type=float, default=MAX_TILT_GP_DEG,
                     help="ground pick holds its last goals above this trunk tilt, deg (the crouch itself is 35 deg in the as-built sim)")
+    ap.add_argument("--max-tilt-kneel", type=float, default=MAX_TILT_KNEEL_DEG,
+                    help="the dk kneel (a seepick with policy dk) holds its last goals above this trunk tilt, deg")
     ap.add_argument("--max-tilt-sit", type=float, default=MAX_TILT_SIT_DEG,
                     help="sit mode holds its last goals above this trunk tilt, deg")
     ap.add_argument("--sounds", default=os.path.join(HERE, "sounds"),
@@ -1323,6 +1328,8 @@ def main():
                     brain.goal = dict(goal)
             max_tilt = {"groundpick": args.max_tilt_gp, "seepick": args.max_tilt_gp,
                         "sit": args.max_tilt_sit}.get(brain.mode, args.max_tilt)
+            if brain.mode == "seepick" and brain.sp_policy == walk_brain.PICK_REVISIONS["dk"]:
+                max_tilt = args.max_tilt_kneel
             carried = hold_on and est.e > HOLD_TILT_E  # tilted in a hand, not falling
             # the recover sequence passes through every tilt on its way up; and in recover mode the brain owns falls
             # in walk mode altogether (robotd's limp_fall, no tilt stop in Pollen's runtime): 2026-10-30 the first

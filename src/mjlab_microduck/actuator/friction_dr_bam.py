@@ -110,3 +110,40 @@ class BacklashEncoderBamActuatorCfg(FrictionDRBamActuatorCfg):
 
     def build(self, entity, target_ids, target_names) -> BacklashEncoderBamActuator:
         return BacklashEncoderBamActuator(self, entity, target_ids, target_names)
+
+
+class RobotJawBamActuator(FrictionDRBamActuator):
+    """The robot's jaw servo (ID15): an XL330 in Operating Mode 5, current-based position control (cmu/mac/jaw_ctl.py).
+    The BAM xl330 model at firmware kP ``kp_fw`` with the firmware current limit (Goal Current) as BAM's duty-cycle
+    limiter, both drawn per episode: kP x U(kp_scale_range) through BAM's kp_scale, the limit in U(current_range_a)
+    amps. brain_sim_check.py drives its jaw the same way (bam.mujoco.MujocoController, max_current = Goal Current).
+    Non-accumulating: both are drawn afresh from the cfg ranges on every reset."""
+
+    def initialize(self, mj_model, model, data, device) -> None:
+        super().initialize(mj_model, model, data, device)
+        lo, hi = self.cfg.current_range_a
+        self.max_current = torch.full_like(self.kp_scale, 0.5 * (lo + hi))
+
+    def reset(self, env_ids=None) -> None:
+        super().reset(env_ids)
+        if env_ids is None:
+            env_ids = slice(None)
+        n = self.kp_scale[env_ids].shape[0]
+        u = lambda r: r[0] + (r[1] - r[0]) * torch.rand(n, 1, device=self.kp_scale.device)  # noqa: E731
+        self.kp_scale[env_ids] = u(self.cfg.kp_scale_range)
+        self.max_current[env_ids] = u(self.cfg.current_range_a)
+
+    def compute(self, cmd: ActuatorCmd) -> torch.Tensor:
+        self._bam_model.actuator.max_current = self.max_current
+        return super().compute(cmd)
+
+
+@dataclass(kw_only=True)
+class RobotJawBamActuatorCfg(FrictionDRBamActuatorCfg):
+    """kp_fw: jaw_ctl.KP_JAW; current_range_a around jaw_ctl.GOAL_CURRENT_MA (the EEPROM ceiling is 150 mA)."""
+
+    kp_scale_range: tuple[float, float] = (0.9, 1.1)
+    current_range_a: tuple[float, float] = (0.12, 0.18)
+
+    def build(self, entity, target_ids, target_names) -> RobotJawBamActuator:
+        return RobotJawBamActuator(self, entity, target_ids, target_names)
