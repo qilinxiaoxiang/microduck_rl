@@ -33,13 +33,13 @@ LANDING_X = 0.087   # brain_sim_check.SP_LANDING_XY
 SP_AT = 3.0
 
 
-def models_dir(kneel, tmp):
+def models_dir(kneel, tmp, walk=WALK):
     d = Path(tmp) / "models"
     d.mkdir()
     for f in OVERLAY.glob("*.onnx"):
         shutil.copy(f.resolve(), d / f.name)
     for slot in ("walk61", "stand61"):
-        shutil.copy(WALK, d / f"{slot}.onnx")
+        shutil.copy(walk, d / f"{slot}.onnx")
     shutil.copy(kneel, d / "seepickpix_dk61.onnx")
     return d
 
@@ -68,6 +68,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--kneel", required=True)
     p.add_argument("--n", type=int, default=40)
+    p.add_argument("--walk", default=str(WALK), help="walker in the walk61 and stand61 slots")
     p.add_argument("--dx", type=float, default=0.0945, help="m ahead of the foot-frame origin (e2e: the kneel's grid)")
     p.add_argument("--spread", type=float, default=1.0, help="cm, uniform on both axes")
     p.add_argument("--servo-noise", type=int, default=1)
@@ -81,11 +82,11 @@ def main():
     draws = [(s, a.dx - LANDING_X + rng.uniform(-1, 1) * a.spread / 100, rng.uniform(-1, 1) * a.spread / 100)
              for s in range(a.n)]
     with tempfile.TemporaryDirectory() as tmp:
-        models = models_dir(a.kneel, tmp)
+        models = models_dir(a.kneel, tmp, a.walk)
         with ThreadPoolExecutor(a.jobs) as ex:
             runs = list(ex.map(lambda d: one(models, *d, a), draws))
     ok = [r for r in runs if "error" not in r]
-    summ = dict(kneel=a.kneel, n=len(runs), errors=len(runs) - len(ok), dx=a.dx, spread_cm=a.spread,
+    summ = dict(kneel=a.kneel, walk=a.walk, n=len(runs), errors=len(runs) - len(ok), dx=a.dx, spread_cm=a.spread,
                 servo_noise=a.servo_noise, gaze_s=a.gaze_s, stand_s=a.stand_s,
                 held=round(np.mean([r["held"] for r in ok]), 3) if ok else None,
                 fell=round(np.mean([r["fell"] for r in ok]), 3) if ok else None,
