@@ -414,7 +414,7 @@ def test_kaggle_push_accepts_the_press_flags():
     ap = argparse.ArgumentParser()
     pc.add_press_arguments(ap)
     press_flags = sorted({s for a in ap._actions for s in a.option_strings if s.startswith("--") and s != "--help"})
-    assert press_flags == ["--near-pose-sigma", "--near-pose-weight", "--near-press-share", "--phone-head-share",
+    assert press_flags == ["--near-back", "--near-pose-sigma", "--near-pose-weight", "--near-press-share", "--phone-head-share",
                            "--press-path", "--settled-start-max-wait", "--settled-start-share"]
     args = kj.worker_args("scratch", "bw-s3-x", ["--model", "current", "--seed", "1", "--settled-start-share", "0.5",
                                                   "--press-path", "deployed", "--phone-head-share", "0.3",
