@@ -15,7 +15,7 @@ imports it as mjlab_microduck.train_checks.
      recent = best smoothed value at iterations in (N - PATIENCE, N]
    a metric is stalled when recent has not improved on before by MIN_DELTA (max: recent < before + MIN_DELTA; min:
    recent > before - MIN_DELTA). The run stops (PLATEAU) only when EVERY metric is stalled: one metric still improving
-   keeps it running. Divergence guard (DIVERGED): the newest 3 iterations all have a non-finite 'Mean value loss', or a
+   keeps it running. A stop requires fresh measurements through its patience window. Divergence guard (DIVERGED): the newest 3 iterations all have a non-finite 'Mean value loss', or a
    metric's smoothed value has stayed worse than its start (the first full smoothing window) by DIVERGE_MARGIN for
    PATIENCE consecutive iterations. Exit 0 = keep training, 10 = plateau, 11 = diverged. Missing values (nan, absent
    lines) are skipped; a smoothing window needs SMOOTH_MIN_FINITE finite values or that point is skipped.
@@ -129,7 +129,7 @@ def smoothed(blocks: list[dict], name: str, window: int, min_finite: int = SMOOT
                 s0 -= w[0] if ratio else w
                 s1 -= w[1] if ratio else 0.0
             lo += 1
-        if it < full_from or n < need:
+        if it < full_from or n < need or v is None:
             continue
         if ratio:
             if s0 + s1 > 0:
@@ -154,13 +154,17 @@ def parse_metric(spec: str) -> dict:
             "diverge_margin": float(parts[3]) if len(parts) > 3 and parts[3] else None}
 
 
-def metric_state(series: list[tuple[int, float]], m: dict, newest: int, patience: int) -> dict:
+def metric_state(series: list[tuple[int, float]], m: dict, newest: int, patience: int, cadence: int) -> dict:
     sign = 1.0 if m["mode"] == "max" else -1.0
     before = [v for it, v in series if it <= newest - patience]
-    recent = [v for it, v in series if newest - patience < it <= newest]
+    recent_points = [(it, v) for it, v in series if newest - patience < it <= newest]
+    recent = [v for _, v in recent_points]
+    complete = (bool(recent_points) and recent_points[-1][0] == newest
+                and recent_points[0][0] <= newest - patience + cadence
+                and all(b[0] - a[0] <= cadence for a, b in zip(recent_points, recent_points[1:])))
     st = {"name": m["name"], "mode": m["mode"], "min_delta": m["min_delta"], "points": len(series),
           "now": round(series[-1][1], 5) if series else None, "start": round(series[0][1], 5) if series else None}
-    if before and recent:
+    if before and complete:
         bb = max(sign * v for v in before)
         br = max(sign * v for v in recent)
         st.update(best_before=round(sign * bb, 5), best_recent=round(sign * br, 5),
@@ -171,12 +175,15 @@ def metric_state(series: list[tuple[int, float]], m: dict, newest: int, patience
     st["diverged"] = False
     if m["diverge_margin"] is not None and series:
         start = series[0][1]
-        bad_since = None
+        bad_since = previous = None
         for it, v in series:
+            if previous is not None and it - previous > cadence:
+                bad_since = None
+            previous = it
             worse = sign * (start - v) > m["diverge_margin"]
             bad_since = (bad_since if bad_since is not None else it) if worse else None
         st["worse_than_start_since"] = bad_since
-        st["diverged"] = bool(bad_since is not None and newest - bad_since >= patience)
+        st["diverged"] = bool(previous == newest and bad_since is not None and newest - bad_since >= patience)
     return st
 
 
@@ -194,7 +201,10 @@ def plateau_decision(blocks: list[dict], metrics: list[dict], warmup: int = DEFA
         rec.update(stop="diverged", reason=f"Mean value loss non-finite for the last {NONFINITE_LOSS_RUN} iterations "
                                            f"(newest {newest})", metrics=[])
         return rec
-    states = [metric_state(smoothed(blocks, m["name"], smooth, min_finite), m, newest, patience) for m in metrics]
+    its = [b["it"] for b in blocks]
+    cadence = min((b - a for a, b in zip(its, its[1:]) if b > a), default=1)
+    states = [metric_state(smoothed(blocks, m["name"], smooth, min_finite), m, newest, patience, cadence)
+              for m in metrics]
     rec["metrics"] = states
     div = [s for s in states if s["diverged"]]
     if div:

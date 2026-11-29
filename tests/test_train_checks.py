@@ -138,3 +138,32 @@ def test_cli_exit_codes(tmp_path):
     assert tc.main(["plateau", "--log", str(log), "--metric", "Episode_Reward/step_progress:max:0.01"]) == 0
     assert tc.main(["first-iter", "--log", str(log), "--envs", "2048"]) == 0
     assert tc.main(["first-iter", "--log", str(log), "--envs", "1"]) == 12
+
+
+def test_missing_metrics_cannot_trigger_divergence():
+    metric = [tc.parse_metric("score:max:0.01:0.25")]
+    rows = [dict(it=i, score=1.0) for i in range(60)]
+    rows.append(dict(it=60, score=0.0))
+    rows.extend(dict(it=i) for i in range(61, 360))
+    for tail in ({}, {"score": 0.0}, {"score": float("nan")}):
+        result = tc.plateau_decision(rows + [dict(it=360, **tail)], metric, smooth=1, warmup=10_000)
+        assert result["stop"] is None, result
+
+
+def test_missing_metrics_cannot_trigger_plateau():
+    metric = [tc.parse_metric("score:max:0.01")]
+    rows = [dict(it=i, score=1.0) for i in range(400)]
+    rows[399].pop("score")
+    result = tc.plateau_decision(rows, metric)
+    assert result["stop"] is None, result
+    rows[399]["score"] = 1.0
+    rows[320].pop("score")
+    result = tc.plateau_decision(rows, metric)
+    assert result["stop"] is None, result
+
+
+def test_regular_sparse_cadence_can_diverge():
+    metric = [tc.parse_metric("score:max:0.01:0.25")]
+    rows = [dict(it=50 * i, score=1.0 if i < 2 else 0.0) for i in range(9)]
+    result = tc.plateau_decision(rows, metric, smooth=1, warmup=10_000)
+    assert result["stop"] == "diverged", result
