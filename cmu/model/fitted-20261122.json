@@ -29,7 +29,9 @@
   "right_thigh": "white",
   "smallring": "black",
   "right_smallring": "black",
-  "saddle_body": "orange"
+  "saddle_body": "orange",
+  "bv2_frame": "black",
+  "bv2_cap": "black"
  },
  "body_overrides": {
   "amplifier": "jaw_soft",

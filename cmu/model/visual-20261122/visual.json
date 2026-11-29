@@ -484,7 +484,7 @@
     0.06,
     1
    ],
-   "faces": 11998
+   "faces": 12000
   },
   {
    "mesh": "trunk_base__pcb_blue",
@@ -1208,7 +1208,7 @@
       0.06,
       1
      ],
-     "faces": 11998
+     "faces": 12000
     },
     {
      "mesh": "trunk_base__pcb_blue",
@@ -1475,7 +1475,7 @@
    "key": "bv2_cap",
    "name": "\u7535\u6c60\u80cc\u5305\u540e\u76d6\uff08V1.47 \u6253\u5370\u4ef6\uff0cM5\uff1a\u5de6\u4e0a\u65b9\u5f00\u5173\u65b9\u5b54\u3001\u4e0a\u6cbf\u7535\u6c60\u7ebf\u7f3a\u53e3\uff09",
    "body": "trunk_base",
-   "colour": "orange"
+   "colour": "black"
   },
   {
    "key": "bv2_dc5",
@@ -1511,7 +1511,7 @@
    "key": "bv2_frame",
    "name": "\u7535\u6c60\u80cc\u5305\u6846\u67b6\uff08V1.47 \u6253\u5370\u4ef6\uff0cM5\uff1a\u5de6\u4fa7\u53f0\u9636\u6709\u63d2\u5934 2 \u7684\u69fd\uff09",
    "body": "trunk_base",
-   "colour": "orange"
+   "colour": "black"
   },
   {
    "key": "bv2_plug1",
