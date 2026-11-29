@@ -13,6 +13,11 @@ rsync -a --checksum --exclude node_modules --exclude dist --exclude test-results
 if [ "$lock_before" != "$(shasum -a 256 app/package-lock.json | cut -c1-64)" ]; then
   ssh mac-mini "export PATH=/opt/homebrew/opt/node@22/bin:\$PATH; cd $DST/app && npm ci --no-audit --no-fund >/dev/null"
 fi
+# Pick ball runs guide/firmware/mac/pickrun.py on the Mac mini (stdlib only; pick_map.py itself runs on the A7Z from ~/rt):
+# the mirror gets the MacBook's copies, and pickrun's records land in the mirror's pickrun folder
+PICK=../guide/firmware/mac
+# (the team copy, microduck_rl cmu/simulator, has no guide/: there the button answers that pickrun.py is not installed)
+[ -f "$PICK/pickrun.py" ] && rsync -a --checksum "$PICK/pickrun.py" "$PICK/pick_map.py" "mac-mini:code/robotics/microduck-sim/guide/firmware/mac/"
 ssh mac-mini 'launchctl kickstart -k gui/$(id -u)/com.shawnxiang.microduck-remote'
 for i in $(seq 20); do curl -s -m 3 -o /dev/null "$URL/robot-live.html" && break; sleep 1; done
 # the copy is this checkout's files, the service is up and serves them, and the debug page stays closed
@@ -24,4 +29,7 @@ curl -s -m 5 "$URL/robot-live.html" | grep robot-touch-icon >/dev/null || { echo
 [ "$(curl -s -m 5 -o /dev/null -w "%{http_code}" "$URL/debug.html")" = 404 ] || { echo "FAIL: debug page reachable"; exit 1; }
 # the policy-set endpoint answers (a 502 carries the A7Z's own reason, e.g. offline: the route itself works)
 case "$(curl -s -m 20 -o /dev/null -w "%{http_code}" "$URL/api/a7z/models")" in 200|502) ;; *) echo "FAIL: /api/a7z/models"; exit 1;; esac
+[ ! -f "$PICK/pickrun.py" ] || [ "$(shasum -a 256 $PICK/pickrun.py | cut -c1-64)" = "$(ssh mac-mini "shasum -a 256 code/robotics/microduck-sim/guide/firmware/mac/pickrun.py | cut -c1-64")" ] || { echo "FAIL: pickrun copy differs"; exit 1; }
+curl -s -m 5 "$URL/src/robot-remote.js" | grep '"Pick ball"' >/dev/null || { echo "FAIL: Pick ball button not served"; exit 1; }
+[ ! -f "$PICK/pickrun.py" ] || curl -s -m 5 "$URL/api/a7z/pick" | grep '"installed":true' >/dev/null || { echo "FAIL: /api/a7z/pick (pickrun.py not found by the service)"; exit 1; }
 echo "deployed: $URL"

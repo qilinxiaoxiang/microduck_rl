@@ -43,9 +43,21 @@
 // state running, off, unreachable (it did not answer, nothing was sent) or failed. off and unreachable clear themselves
 // when the A7Z is back.
 // Policy set: GET /api/a7z/models answers which policy files the A7Z brain runs (desktop/duck-models.py, read-only).
+// Ball pick (Shawn 2026-11-28, a remote button for bending to pick up the ball): POST /api/a7z/pick with {"client": {...}}
+// runs guide/firmware/mac/pickrun.py once on this machine (MICRODUCK_PICKRUN, its Python MICRODUCK_PICKRUN_PY, default
+// python3): walk mode at zero command, a still stand, then pick_map.py --tries 1 on the A7Z (find the ball, bite once,
+// read the jaw); pickrun copies the record back and appends its results.jsonl beside itself. One pick at a time (a second
+// gets 409), PICK_TIMEOUT_S at most. The answer comes at once ("running"); ?wait=1 answers when it ends. GET answers the
+// last pick, and every page gets {"pick": {state, line, result, record, results, tail}} on change; state is running,
+// stopping, done (pickrun classified it), stopped (Stop or Torque off ended it), failed. pickrun and pick_map write the
+// control file themselves, not through the lease: the bridge claims the lease for the pressing page first (someone else
+// driving: 409), renews it every PICK_RENEW_S so no other page or bridge can drive meanwhile, and refuses every command
+// from its own pages but a stop. A stop (Stop or Torque off) is written at once, then pickrun and pick_map on the A7Z are
+// killed, then the stop is written again, so a last pick_map write cannot replace it. Body "dry_run": true runs
+// pickrun --dry-run (reads only, moves nothing), for tests and deploy checks.
 // MICRODUCK_PY names the Python with OpenCV (default ~/.venvs/microduck-walk/bin/python).
 import {spawn, spawnSync} from "node:child_process";
-import {appendFile, readFileSync} from "node:fs";
+import {appendFile, existsSync, readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {homedir} from "node:os";
 import {fileURLToPath} from "node:url";
@@ -60,20 +72,35 @@ const CAMERA_LINGER_S = 2, CAMERA_SILENT_S = 6, BOUNDARY = "duckframe";
 // EOF and ends the reader.
 const CAMERA_PIPELINE = hold => "exec 3<&0; nice -n 10 ~/.venvs/duck-policy/bin/python ~/rt/microduck-sim/guide/firmware/mac/a7z_cam.py" +
   ` --mjpeg${hold ? " --hold" : ""} & g=$!; (cat <&3 >/dev/null; kill $g) >/dev/null 2>&1 & wait $g`;
+const PICK_TIMEOUT_S = 240, PICK_RENEW_S = 5;  // pickrun: 4 s settle + pick_map's own 150 s timeout + copies
+const PICK_RESULTS_EN = {"叼住": "held", "咬空": "empty bite", "摔倒": "fell", "没开始": "not started", "中途停": "stopped midway",
+  "跳过": "skipped", "没看到球": "no ball seen", "dry-run": "dry run (nothing moved)"};
+// pickrun's summary -> the page's English line
+export function pickLine(e) {
+  const r = PICK_RESULTS_EN[e.result] ?? e.result ?? "unknown";
+  const parts = [`Pick: ${r}`];
+  if (e.ahead_cm != null) parts.push(`ball ${e.ahead_cm.toFixed(1)} cm ahead of the toes, ${Math.abs(e.left_cm ?? 0).toFixed(1)} cm ${(e.left_cm ?? 0) >= 0 ? "left" : "right"}`);
+  if (e.jaw_deg != null) parts.push(`jaw ${e.jaw_deg.toFixed(1)} deg`);
+  if (e.max_tilt_after_handback_deg != null) parts.push(`tilt after hand-back ${Math.round(e.max_tilt_after_handback_deg)} deg`);
+  if (e.why) parts.push(`pickrun says: ${e.why}`);
+  return parts.join(" · ");
+}
 const SSH_OPTS = ["-T","-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=2"];
 
 export function a7zBridge({script, commandScript, stabilizeScript, shutdownScript,
                            modelsScript = fileURLToPath(new URL("../desktop/duck-models.py", import.meta.url)),
                            deployRuns = process.env.MICRODUCK_DEPLOY_RUNS ?? fileURLToPath(new URL("../../microduck_rl/cmu/deploy/runs", import.meta.url)),
                            python = process.env.MICRODUCK_PY ?? `${homedir()}/.venvs/microduck-walk/bin/python`, host = process.env.MICRODUCK_ROBOT_HOST ?? "a7z",
-                           cmdPath = process.env.MICRODUCK_CMD_PATH}) {
+                           cmdPath = process.env.MICRODUCK_CMD_PATH,
+                           pickScript = process.env.MICRODUCK_PICKRUN ?? fileURLToPath(new URL("../../guide/firmware/mac/pickrun.py", import.meta.url)),
+                           pickPython = process.env.MICRODUCK_PICKRUN_PY ?? "python3"}) {
   return {
     name: "a7z-bridge",
     apply: "serve",
     configureServer(server) {
       const clients = new Set(), history = [];
       // lastData: the last A7Z record; watchedSince: when a page last arrived after none (no session runs without one)
-      let lastData = 0, watchedSince = 0;
+      let lastData = 0, watchedSince = 0, lastBrain = null;
       let child = null, buffer = "", lastLine = 0, linger = null, retry = null, childBus = null, paused = false;
       // a python process running walk_wired.py, not any command line that mentions it (a grep, an editor, a shell)
       const macBrain = () => spawnSync("pgrep", ["-f", "^[^ ]*[Pp]ython[^ ]*( -[^ ]+)* ([^ ]*/)?walk_wired\\.py"]).status === 0;
@@ -123,6 +150,7 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
               history.push(record);
               while (history.length && history[0].t < record.t - HISTORY_S) history.shift();
             }
+            if (record.brain) lastBrain = record.brain;
             send(record);
           }
         });
@@ -145,7 +173,7 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
       }, 1000).unref();
       server.middlewares.use("/api/a7z/stream", (req, res) => {
         res.writeHead(200, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive"});
-        res.write(`data: ${JSON.stringify({history, host, link: child ? "open" : "connecting", camera: camState, driver: driverNow, shutdown})}\n\n`);
+        res.write(`data: ${JSON.stringify({history, host, link: child ? "open" : "connecting", camera: camState, driver: driverNow, shutdown, pick: pickView()})}\n\n`);
         if (writer?.supply) res.write(`data: ${JSON.stringify({command: {path: writer.path, supply: writer.supply}})}\n\n`);
         if (!clients.size) watchedSince = Date.now();
         clients.add(res); clearTimeout(linger); start();
@@ -440,6 +468,7 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
         req.on("end", async () => {
           const reply = (status, answer) => { res.writeHead(status, {"Content-Type": "application/json"}); res.end(JSON.stringify(answer)); };
           if (poweringOff()) return reply(200, {ok: true, shutdown});
+          if (picking()) return reply(409, {ok: false, picking: true, error: "A ball pick is running: press Stop first"});
           let client;
           try { ({client} = JSON.parse(body)); } catch { return reply(400, {ok: false, error: "request is not JSON"}); }
           // no answer from the writer is no refusal: the script itself says whether the A7Z is there
@@ -448,6 +477,91 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
           if (claim.ok === false && !claim.driver && claim.error?.includes("driver id")) return reply(400, claim);
           runShutdown();
           reply(200, {ok: true, shutdown});
+        });
+      });
+
+      // ── Ball pick: pickrun.py on this machine, one at a time ──
+      let pick = null, pickProc = null, pickWaiters = [];
+      const picking = () => pick?.state === "running" || pick?.state === "stopping";
+      const pickView = () => pick && {...pick, tail: undefined};
+      const showPick = patch => { pick = {...pick, ...patch}; send({pick: pickView()}); };
+      const isStop = r => r?.op === "set" && r.cmd && (["monitor", "off"].includes(r.cmd.mode)
+        || (r.stop === true && r.cmd.mode === "walk" && !r.cmd.vx && !r.cmd.vy && !r.cmd.vtheta));
+      // the page's normal stop for the mode the brain reports: zero walk marked stop in walk mode, else monitor (hold pose)
+      const normalStop = () => lastBrain?.mode === "walk" ? {op: "set", cmd: {mode: "walk", vx: 0, vy: 0, vtheta: 0}, stop: true}
+        : {op: "set", cmd: {mode: "monitor"}};
+      const killPick = why => new Promise(done => {
+        const proc = pickProc;
+        if (!proc) return done();
+        pick.ended_by = why;
+        showPick({state: "stopping", line: `Stopping the pick (${why})…`});
+        try { process.kill(-proc.pid, "SIGTERM"); } catch { proc.kill("SIGTERM"); }
+        // pick_map runs on the A7Z under ssh without a terminal: killing the local ssh does not end it there
+        const k = spawn("ssh", [...SSH_OPTS, host, "pkill -f pick_map.py; true"], {stdio: "ignore"});
+        const t = setTimeout(() => k.kill(), 6000);
+        k.on("error", () => {});
+        k.on("close", () => { clearTimeout(t); done(); });
+      });
+      function startPick(client, dryRun, note) {
+        const args = [pickScript, ...(dryRun ? ["--dry-run"] : ["--note", note])];
+        const proc = spawn(pickPython, args, {stdio: ["ignore", "pipe", "pipe"], detached: true});
+        pickProc = proc;
+        pick = {state: "running", started: Date.now() / 1000, by: client.name ?? null, dry_run: dryRun,
+          line: dryRun ? "Pick dry run: reading the robot state…" : "Picking… (Stop or Torque off ends it)"};
+        send({pick: pickView()});
+        let out = "", err = "";
+        proc.stdout.on("data", d => { out = (out + d).slice(-20000); });
+        proc.stderr.on("data", d => { err = (err + d).slice(-2000); });
+        const renew = setInterval(() => command({op: "claim", client}).catch(() => {}), PICK_RENEW_S * 1000);
+        const timeout = setTimeout(async () => {
+          await killPick(`no result after ${PICK_TIMEOUT_S} s`);
+          command(normalStop()).catch(() => {});
+        }, PICK_TIMEOUT_S * 1000);
+        const finish = code => {
+          if (pickProc !== proc) return;
+          pickProc = null; clearInterval(renew); clearTimeout(timeout);
+          const lines = out.split("\n"), tail = lines.filter(l => l && !l.startsWith("PICKRUN_RESULT ")).slice(-25).join("\n");
+          let e = null;
+          const last = lines.reverse().find(l => l.startsWith("PICKRUN_RESULT "));
+          try { e = last && JSON.parse(last.slice(15)); } catch { /* reported as failed below */ }
+          const errLine = err.trim().split("\n").filter(l => !/Pseudo-terminal/.test(l)).pop();
+          if (pick.ended_by) pick = {...pick, state: "stopped", line: `Pick stopped: ${pick.ended_by}; the robot got the stop`};
+          else if (e) pick = {...pick, state: "done", line: pickLine(e)};
+          else pick = {...pick, state: "failed", line: `Pick failed: ${errLine || `pickrun exit code ${code}`}`};
+          pick = {...pick, ended: Date.now() / 1000, code, result: e?.result ?? null, summary: e,
+            record: e?.record ?? null, results: e?.results ?? null, tail: [tail, err.trim()].filter(Boolean).join("\n")};
+          send({pick: pickView()});
+          for (const w of pickWaiters.splice(0)) w();
+        };
+        proc.on("error", e => { err += `\npickrun.py failed to start: ${e.message}`; finish(null); });
+        proc.on("close", finish);
+      }
+      server.middlewares.use("/api/a7z/pick", (req, res) => {
+        const reply = (status, answer) => { res.writeHead(status, {"Content-Type": "application/json", "Cache-Control": "no-store"}); res.end(JSON.stringify(answer)); };
+        if (req.method === "GET") return reply(200, {ok: true, running: picking(), pick, script: pickScript, installed: existsSync(pickScript)});
+        if (req.method !== "POST") { res.statusCode = 405; return res.end(); }
+        let body = "";
+        req.on("data", d => { body += d; });
+        req.on("end", async () => {
+          let r;
+          try { r = JSON.parse(body || "{}"); } catch { return reply(400, {ok: false, error: "request is not JSON"}); }
+          if (!r.client?.id) return reply(400, {ok: false, error: "The page sent no driver id, reload the page and try again"});
+          if (picking()) return reply(409, {ok: false, running: true, error: "A pick is already running", pick: pickView()});
+          if (poweringOff()) return reply(409, {ok: false, error: "A7Z is shutting down"});
+          if (!existsSync(pickScript)) return reply(502, {ok: false, error: `pickrun.py is not on this machine (${pickScript})`});
+          if (macBrain()) return reply(409, {ok: false, error: "walk_wired.py is running on this Mac; the pick needs the A7Z brain"});
+          const dryRun = r.dry_run === true;
+          if (!dryRun) {
+            const claim = await command({op: "claim", client: r.client}).catch(e => ({ok: false, error: e.message}));
+            if (claim.busy) { showDriver(claim.driver); return reply(409, {ok: false, ...claim}); }
+            if (!claim.ok) return reply(502, {ok: false, error: claim.error ?? "no answer from the A7Z writer"});
+            showDriver(claim.driver);
+            if (picking()) return reply(409, {ok: false, running: true, error: "A pick is already running", pick: pickView()});
+          }
+          startPick(r.client, dryRun, `phone remote (${String(r.client.name ?? "").slice(0, 40)})`);
+          const wait = new URL(req.originalUrl ?? req.url, "http://x").searchParams.get("wait") === "1";
+          if (wait) await new Promise(done => pickWaiters.push(done));
+          reply(200, {ok: true, pick});
         });
       });
 
@@ -460,6 +574,15 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
           try {
             r = JSON.parse(body);
             if (!["set", "merge", "read", "take", "supply"].includes(r.op)) throw new Error(`unknown op ${r.op}`);
+            if (picking() && r.op !== "read") {
+              if (!isStop(r)) {
+                res.writeHead(409, {"Content-Type": "application/json"});
+                return res.end(JSON.stringify({ok: false, picking: true, error: "A ball pick is running: only Stop and Torque off are sent until it ends"}));
+              }
+              // the stop now, then end pickrun and pick_map, then the stop again over any last pick_map write
+              await command({op: r.op, client: r.client, cmd: r.cmd, stop: r.stop}).catch(() => {});
+              await killPick(r.cmd.mode === "off" ? "Torque off pressed" : "Stop pressed");
+            }
             const start = r.start === true && (r.op === "set" || r.op === "merge");
             if (start && macBrain()) throw new Error("walk_wired.py is running on this Mac, so no second brain is started on the A7Z");
             const req = {op: r.op, client: r.client,

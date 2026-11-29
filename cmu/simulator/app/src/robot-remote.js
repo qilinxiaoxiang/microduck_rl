@@ -23,6 +23,13 @@ import { batteryText } from "./battery-percent.js";
 // takes it over after a confirm. Stop and Torque off always go through and hand the lease to whoever pressed them, so the old
 // driver's held-walk repeats cannot overwrite the stop. Only the Stop button marks its zero-velocity walk "stop": the same
 // command from Balance stand or a head button moves the robot, and walkStop's belongs to a page that may have lost the lease.
+// Pick ball (Shawn 2026-11-28): one camera-aimed bend and bite, guide/firmware/mac/pickrun.py run by the bridge
+// (POST /api/a7z/pick). Enabled only in walk mode, torque on, standing still (no walk, stick or head key held), and paused
+// by the overheat guard like the other policies. While it runs this page writes nothing (pickrun and pick_map own the
+// control file; the bridge holds the lease for them and refuses its pages' commands): every button but Stop and Torque off
+// is disabled, the status line says "Picking…", and Stop or Torque off ends the pick (the bridge writes the stop, kills
+// the pick, writes it again). The bridge's {"pick": ...} message (robot-live.js -> showPick) carries the result line.
+// "Bend / Rise" stays Pollen's groundpick61 (it falls backward at the bottom on the 918 g body, robot 2026-11-24).
 // Backpack switch: Charger pack / Battery pack tells the brain which pack is on ({"op": "supply"}): the charger pack runs without the
 // low-battery guard, the 2S pack with it from the first sample. Switching restarts an idle brain; a driving one keeps the
 // old setting until Stop. Unset (auto) the brain guesses from the voltage, which can take the charger for a battery.
@@ -148,7 +155,9 @@ const ACTIONS = [
   {id: "kickR", key: "E", label: "Kick right", hint: "One 0.5 s kick"},
   {id: "sit", key: "R", label: "Sit / Stand up", hint: "Press again to stand up"},
   {id: "bend", key: "G", label: "Bend / Rise", hint: "Press again to rise"},
+  {id: "pick", key: "P", label: "Pick ball", hint: "Ball in view in front of the feet; one bite"},
 ];
+const PICK_IDLE_HINT = "Pick ball starts from Balance stand: walk mode, torque on, standing still";
 // Head row: closed-loop stand or walking only.
 const HEAD_HINT = "Works in Balance stand, walking or sitting; hold to keep moving";
 const HEAD_ACTIONS = [
@@ -178,6 +187,7 @@ const ACTION_MODELS = {
   kickR: {slot: "kick_right", then: "then stand61"},
   sit: {slot: "sitstand", then: "then stand61"},
   bend: {slot: "groundpick", then: "then stand61"},
+  pick: {slot: "seepick", then: "then walk mode"},
 };
 const GATE_PASS = "verdict: candidate matches or beats the reference on every real case";  // deploy_policy.py PASS
 const hash8 = f => f.sha256.slice(0, 8);
@@ -290,6 +300,7 @@ export function createRemote({root, state, log}) {
   };
   for (const b of supplyButtons) b.addEventListener("click", async () => {
     const value = b.dataset.supply, label = b.textContent;
+    if (picking()) { last.textContent = "Picking… only Stop and Torque off work until it ends"; return; }
     if (!state().online) { last.textContent = `Did not switch to "${label}": A7Z is offline`; return; }
     last.textContent = `Switching to "${label}"…`;
     try {
@@ -304,6 +315,7 @@ export function createRemote({root, state, log}) {
     } catch (e) { last.textContent = `Switching to "${label}" failed: ${e.message}`; }
   });
   takeEl.addEventListener("click", async () => {
+    if (picking()) { last.textContent = "Picking… only Stop and Torque off work until it ends"; return; }
     if (!driver || !confirm(`Take over from ${driver.name}? Their key presses will be refused after this.`)) return;
     try {
       const a = await (await fetch("/api/a7z/cmd", {method: "POST", headers: {"Content-Type": "application/json"},
@@ -317,8 +329,13 @@ export function createRemote({root, state, log}) {
   let walkTimer = null, busy = false, gate = {blocked: false, reasons: []};
   // Stand up was sent and the brain still reports sit: a head write now ({"mode": "sit"}) would sit it down again
   let rising = false;
-  const gated = id => POLICY_ACTS.has(id) || id in HEAD_IDS || id === "headReset"; // head moves run on stand61/walk61
+  const gated = id => POLICY_ACTS.has(id) || id === "pick" || id in HEAD_IDS || id === "headReset"; // head moves run on stand61/walk61
+  // the bridge's last {"pick": ...}: while it runs or stops, only Stop and Torque off may write
+  let pick = null;
+  const picking = () => pick?.state === "running" || pick?.state === "stopping";
+  const PICK_FREE = new Set(["stop", "off"]);
   const refused = id => {
+    if (picking() && !PICK_FREE.has(id)) { last.textContent = "Picking… only Stop and Torque off work until it ends"; return true; }
     if (!gated(id) || !gate.blocked) return false;
     last.textContent = `Overheat guard, not sent: ${gate.reasons.join("; ")}`;
     return true;
@@ -484,6 +501,33 @@ export function createRemote({root, state, log}) {
   // The robot left walk mode (open-loop stand, sit, kick, off, a restarted brain): its head is no longer ours.
   const headForget = () => { headStop(); head = null; showHead(); };
 
+  // walk mode, torque on, nothing held or walking: the stand pickrun itself waits for
+  const pickReady = () => {
+    const {online, brain} = state();
+    return online && brain?.running && brain.mode === "walk" && brain.torque && !walkTimer && !held.size && !stick && !headHeld;
+  };
+  async function startPick() {
+    if (!pickReady()) { last.textContent = PICK_IDLE_HINT; return; }
+    headForget();  // pick_map aims the head itself; the page's target is no longer ours
+    last.textContent = "Starting the pick…";
+    try {
+      const r = await fetch("/api/a7z/pick", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({client: me()})});
+      const a = await r.json();
+      if (a.ok) { showPick(a.pick); log("Remote: Pick ball"); return; }
+      if (a.busy) showDriver(a.driver);
+      if (a.pick) showPick(a.pick);
+      last.textContent = `Did not start "Pick ball": ${a.error}`;
+    } catch (e) { last.textContent = `"Pick ball" failed: ${e.message}`; }
+  }
+  function showPick(p) {
+    const before = pick;
+    pick = p ?? null;
+    if (!pick || (before?.state === pick.state && before?.line === pick.line && before?.started === pick.started)) return;
+    last.textContent = pick.line ?? `Pick: ${pick.state}`;
+    if (!picking() && before && (before.state === "running" || before.state === "stopping")) log(`Remote: ${pick.line}`);
+  }
+
   async function act(id) {
     if (busy) { last.textContent = "The last command is still running, tap again once it finishes"; return; }
     if (refused(id)) return;
@@ -492,6 +536,7 @@ export function createRemote({root, state, log}) {
       last.textContent = "Release Forward before kicking: a kick while walking lifts the foot only about 1 cm";
       return;
     }
+    if (id === "pick") return startPick();
     busy = true;
     root.classList.add("busy");
     const mode = state().brain?.running ? state().brain?.mode : undefined;
@@ -538,7 +583,7 @@ export function createRemote({root, state, log}) {
     }
   }
   const KEYS = {KeyT: "stand", KeyY: "stand61", KeyW: "walk", ArrowUp: "walk", KeyS: "back", ArrowDown: "back", KeyA: "left", ArrowLeft: "left",
-    KeyD: "right", ArrowRight: "right", KeyQ: "kickL", KeyE: "kickR", KeyR: "sit", KeyG: "bend",
+    KeyD: "right", ArrowRight: "right", KeyQ: "kickL", KeyE: "kickR", KeyR: "sit", KeyG: "bend", KeyP: "pick",
     KeyB: "quack", Space: "stop", KeyX: "off", KeyI: "headUp", KeyK: "headDown", KeyJ: "headLeft", KeyL: "headRight",
     KeyU: "tiltLeft", KeyO: "tiltRight", KeyH: "headReset"};
   window.addEventListener("keydown", e => {
@@ -570,6 +615,7 @@ export function createRemote({root, state, log}) {
   return {
     me,
     showDriver,
+    showPick,
     // GET /api/a7z/models's answer (robot-live.js polls it): every card's model line and the header
     showModels(info) {
       models = info;
@@ -596,19 +642,24 @@ export function createRemote({root, state, log}) {
         floor: "empty, the duck sat down and turned torque off; shut down and charge"}[pack];
       heatEl.hidden = !gate.blocked && !pack;
       heatEl.textContent = (packText ? packText + ". " : "")
-        + (gate.blocked ? `Overheat guard: ${gate.reasons.join("; ")}. Walking, turning, head moves, Balance stand, kick, sit and bend are paused; `
+        + (gate.blocked ? `Overheat guard: ${gate.reasons.join("; ")}. Walking, turning, head moves, Balance stand, kick, sit, bend and pick are paused; `
         + "Stop, Fixed stand, Torque off and Quack still work." : "");
       modeEl.textContent = !online ? "Brain: A7Z offline" : !brain?.running ? "Brain: not running (a stand button starts walk_wired.py first)"
         : `Brain: ${MODE_NAMES[brain.mode] ?? brain.mode} · torque ${brain.torque ? "on" : "off"}`
           + (batteryText(brain) ? ` · battery ${batteryText(brain)}` : "");
       root.classList.toggle("off", !running);
       showModelHeader();
-      stickEl.classList.toggle("disabled", !online || (gate.blocked && gated("walk")));
+      const pickBusy = picking();
+      if (pickBusy && held.size) walkStop(false);
+      stickEl.classList.toggle("disabled", !online || (gate.blocked && gated("walk")) || pickBusy);
       for (const [id, b] of buttons) {
         const hot = gate.blocked && gated(id);
-        b.disabled = !online || hot;
-        b.title = hot ? `Overheat guard: ${gate.reasons.join("; ")}` : ALL_ACTIONS.find(a => a.id === id).hint;
+        const locked = pickBusy && !PICK_FREE.has(id), idle = id === "pick" && !pickReady();
+        b.disabled = !online || hot || locked || idle;
+        b.title = hot ? `Overheat guard: ${gate.reasons.join("; ")}` : locked ? "Picking… only Stop and Torque off work until it ends"
+          : idle && !pickBusy ? PICK_IDLE_HINT : ALL_ACTIONS.find(a => a.id === id).hint;
       }
+      if (buttons.get("pick")) buttons.get("pick").classList.toggle("held", pickBusy);
       if (!online) walkStop();
     },
   };

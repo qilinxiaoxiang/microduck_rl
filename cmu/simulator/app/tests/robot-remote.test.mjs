@@ -9,9 +9,13 @@ const timers = new Map();
 let nextTimer = 1;
 globalThis.setInterval = fn => { timers.set(nextTimer, fn); return nextTimer++; };
 globalThis.clearInterval = id => { timers.delete(id); };
-const sent = [];
-globalThis.fetch = async (_url, {body}) => {
+const sent = [], picks = [];
+globalThis.fetch = async (url, {body}) => {
   const b = JSON.parse(body);
+  if (url === "/api/a7z/pick") {
+    picks.push(b);
+    return {json: async () => ({ok: true, pick: {state: "running", started: 1, line: "Picking…"}})};
+  }
   sent.push(b);
   return {json: async () => ({ok: true, wrote: b.cmd})};
 };
@@ -234,6 +238,59 @@ key("keydown", "KeyH");
 
 // every walk write is a plain set, never a brain start
 assert.ok(sent.every(b => b.op === "set" && !("start" in b)));
+
+// Pick ball (P): only from walk mode with torque on and nothing held; it posts /api/a7z/pick, never the control file
+const pickBtn = root.buttons.find(b => b.dataset.act === "pick");
+assert.ok(pickBtn, "the page renders Pick ball");
+brain.mode = "stand"; brain.torque = true; remote.refresh();
+assert.equal(pickBtn.disabled, true, "Pick ball is disabled outside walk mode");
+key("keydown", "KeyP"); await settle();
+assert.equal(picks.length, 0, "P outside walk mode started a pick");
+brain.mode = "walk"; brain.torque = false; remote.refresh();
+assert.equal(pickBtn.disabled, true, "Pick ball is disabled with torque off");
+brain.torque = true; remote.refresh();
+assert.equal(pickBtn.disabled, false);
+key("keydown", "KeyW");
+remote.refresh();
+assert.equal(pickBtn.disabled, true, "Pick ball is disabled while walking");
+key("keydown", "KeyP"); await settle();
+assert.equal(picks.length, 0, "P while walking started a pick");
+key("keyup", "KeyW");
+const nPick = sent.length;
+key("keydown", "KeyP"); await settle();
+assert.equal(picks.length, 1);
+assert.equal(picks[0].client.id, remote.me().id);
+assert.equal(sent.length, nPick, "starting a pick wrote a command");
+// while it runs: walk, stick-free keys, head, sit, kick and a second P send nothing; the buttons are disabled
+remote.refresh();
+assert.equal(pickBtn.disabled, true);
+assert.equal(root.buttons.find(b => b.dataset.act === "walk").disabled, true);
+assert.equal(root.buttons.find(b => b.dataset.act === "stop").disabled, false, "Stop stays enabled during a pick");
+assert.equal(root.buttons.find(b => b.dataset.act === "off").disabled, false, "Torque off stays enabled during a pick");
+for (const code of ["KeyW", "KeyA", "KeyJ", "KeyH", "KeyR", "KeyQ", "KeyY", "KeyB", "KeyP"]) {
+  key("keydown", code); await settle(); key("keyup", code);
+}
+assert.equal(sent.length, nPick, "a key during the pick wrote a command");
+assert.equal(picks.length, 1, "a second P started a second pick");
+assert.equal(timers.size, 0, "a repeat timer runs during the pick");
+// Stop goes through (the bridge then ends the pick)
+brain.mode = "seepick";
+key("keydown", "Space"); await settle();
+assert.deepEqual(lastCmd(), {mode: "monitor"});
+// the bridge reports the end: the page drives again
+remote.showPick({state: "stopped", started: 1, line: "Pick stopped: Stop pressed; the robot got the stop"});
+brain.mode = "walk"; remote.refresh();
+assert.equal(pickBtn.disabled, false);
+key("keydown", "KeyW");
+assert.deepEqual(lastCmd(), {...ZERO, vx: 0.25});
+key("keyup", "KeyW");
+remote.showPick({state: "running", started: 2, line: "Picking…"});
+remote.refresh();
+key("keydown", "KeyX"); await settle();
+assert.deepEqual(lastCmd(), {mode: "off"}, "Torque off goes through during a pick");
+remote.showPick({state: "done", started: 2, line: "Pick: held"});
+assert.equal(modelLine("pick", {ok: true, name: "s", files: {"seepick61.onnx": {sha256: "a".repeat(64)}}}),
+  "model: s/seepick61.onnx (aaaaaaaa), then walk mode");
 
 // Model lines (GET /api/a7z/models, desktop/duck-models.py): the set the brain loaded, the slot each card runs
 const hx = c => c.repeat(64);
