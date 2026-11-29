@@ -253,7 +253,10 @@ class StepMetrics:
 
 def step_stop_reason(args, rel_iter: int, row: dict) -> str | None:
     f = row.get("fall_share")
-    if args.fall_stop_share and f == f and f is not None and f > args.fall_stop_share:
+    # The action-std reset makes early falls expected (bw-n2-pre: 0.60 at relative iteration 50 with std 0.5 -> 0.31),
+    # so with a step-stop iteration set the fall stop is read from that iteration on.
+    if (args.fall_stop_share and f == f and f is not None and f > args.fall_stop_share
+            and rel_iter >= (args.step_stop_iter or 0)):
         return f"fall_share {f} > {args.fall_stop_share}"
     if args.step_stop_iter and rel_iter == args.step_stop_iter:
         r = row.get("small_disp_ratio")
