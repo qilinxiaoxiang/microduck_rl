@@ -61,10 +61,17 @@ const WALK_IDS = {walk: 0, back: 0, left: 1, right: -1}; // held id -> sign of t
 // eases toward the target with its EMA.
 const HEAD_DEFAULT = {head_pitch: 0.3497, head_yaw: 0, head_roll: 0};
 const HEAD_RANGE = {head_pitch: 1.10, head_yaw: 1.40, head_roll: 0.31};
-const HEAD_STEP = {head_pitch: 0.1, head_yaw: 0.1, head_roll: 0.05};
+const HEAD_STEP = {head_pitch: 0.1, head_yaw: 0.1, head_roll: 0.05, neck_pitch: 0.1};
+// Neck (Shawn 2026-11-28: "遥控上似乎没有脖子前伸这个按钮 ... 加上脖子控制吧"). Only the robot-run window: absolute
+// neck_pitch -0.75 (approach.py NEAR_HEAD, the lowest look) to the default 0.3497, i.e. deltas -1.10..0; neck_pitch -
+// brings the neck forward and down. The S3 walking policy follows it on the robot: commanded -0.75 read -0.60 to -0.68
+// in walk mode (brain log app1128-193319, 21:16-21:29). Walk mode only; the neck target is left out of sit commands
+// (sitstand61 with a neck command has not run on the robot), and a command carries neck_pitch only once it is moved.
+const NECK_DEFAULT = 0.3497, NECK_MIN = -1.10, NECK_MAX = 0;
 const HEAD_REPEAT_MS = 200;
 const HEAD_IDS = {headUp: ["head_pitch", -1], headDown: ["head_pitch", 1], headLeft: ["head_yaw", 1],
-  headRight: ["head_yaw", -1], tiltLeft: ["head_roll", 1], tiltRight: ["head_roll", -1]}; // id -> [joint, sign]
+  headRight: ["head_yaw", -1], tiltLeft: ["head_roll", 1], tiltRight: ["head_roll", -1],
+  neckFwd: ["neck_pitch", -1], neckBack: ["neck_pitch", 1]}; // id -> [joint, sign]
 const GP_LOW = 0.33, GP_UP = 1.0; // ground pick: lowest pose (as-built sim 2026-10-16), then rise and rest standing
 const WALK_ZERO = {mode: "walk", vx: 0, vy: 0, vtheta: 0};
 const NAME_KEY = "duck-driver-name";
@@ -91,15 +98,19 @@ const TORQUE_ACTS = new Set(["stand", "stand61", "bend"]); // walk_brain.Brain.T
 // Head deltas from the default (null = default) -> one joint stepped by sign * HEAD_STEP, clamped to HEAD_RANGE.
 export function headStep(delta, joint, sign) {
   const d = {head_pitch: 0, head_yaw: 0, head_roll: 0, ...delta};
-  const r = HEAD_RANGE[joint];
-  d[joint] = Math.round(Math.min(r, Math.max(-r, d[joint] + sign * HEAD_STEP[joint])) * 1000) / 1000;
+  const [lo, hi] = joint === "neck_pitch" ? [NECK_MIN, NECK_MAX] : [-HEAD_RANGE[joint], HEAD_RANGE[joint]];
+  d[joint] = Math.round(Math.min(hi, Math.max(lo, (d[joint] ?? 0) + sign * HEAD_STEP[joint])) * 1000) / 1000;
   return d;
 }
+// The head deltas without the neck: sit commands never carry a neck target.
+export const withoutNeck = delta => { if (!delta) return delta; const {neck_pitch, ...rest} = delta; return rest; };
 // Head deltas -> the command's "head" dict (absolute model rad), or null at the default so the command carries none
 // (a quack moves the head only without a head command, walk_wired.quack_head_block).
 export function headTargets(delta) {
   if (!delta || Object.values(delta).every(v => v === 0)) return null;
-  return Object.fromEntries(Object.entries(HEAD_DEFAULT).map(([n, v]) => [n, Math.round((v + (delta[n] ?? 0)) * 1000) / 1000]));
+  const head = Object.fromEntries(Object.entries(HEAD_DEFAULT).map(([n, v]) => [n, Math.round((v + (delta[n] ?? 0)) * 1000) / 1000]));
+  if (delta.neck_pitch) head.neck_pitch = Math.round((NECK_DEFAULT + delta.neck_pitch) * 1000) / 1000;
+  return head;
 }
 export const withHead = (cmd, delta) => { const head = headTargets(delta); return head ? {...cmd, head} : cmd; };
 
@@ -167,7 +178,9 @@ const HEAD_ACTIONS = [
   {id: "headRight", key: "L", label: "Look right", hint: HEAD_HINT},
   {id: "tiltLeft", key: "U", label: "Tilt left", hint: HEAD_HINT},
   {id: "tiltRight", key: "O", label: "Tilt right", hint: HEAD_HINT},
-  {id: "headReset", key: "H", label: "Center", hint: "Head back to its default pose"},
+  {id: "neckFwd", key: "N", label: "Neck forward", hint: "Walk mode only; neck forward and down, hold to keep moving"},
+  {id: "neckBack", key: "M", label: "Neck back", hint: "Walk mode only; neck back toward its default"},
+  {id: "headReset", key: "H", label: "Center", hint: "Head and neck back to their default pose"},
 ];
 const ALL_ACTIONS = [...ACTIONS, ...HEAD_ACTIONS];
 
@@ -345,7 +358,8 @@ export function createRemote({root, state, log}) {
   const headEl = root.querySelector("[data-head]");
   const showHead = () => {
     const d = head ?? {}, f = (v, pos, neg) => !v ? "" : `${v > 0 ? pos : neg} ${Math.abs(v).toFixed(2)}`;
-    headEl.textContent = [f(-(d.head_pitch ?? 0), "up", "down"), f(d.head_yaw ?? 0, "left", "right"), f(d.head_roll ?? 0, "tilt left", "tilt right")]
+    headEl.textContent = [f(-(d.head_pitch ?? 0), "up", "down"), f(d.head_yaw ?? 0, "left", "right"), f(d.head_roll ?? 0, "tilt left", "tilt right"),
+      f(-(d.neck_pitch ?? 0), "neck forward", "neck back")]
       .filter(Boolean).join(" · ") || "default pose";
   };
 
@@ -470,7 +484,7 @@ export function createRemote({root, state, log}) {
 
   // Head: the target lives in the page; walking, the next walk write carries it, standing, a zero command with it.
   const headSend = label => {
-    if (state().brain?.mode === "sit") set(withHead({mode: "sit"}, head), label, false);
+    if (state().brain?.mode === "sit") set(withHead({mode: "sit"}, withoutNeck(head)), label, false);
     else if (walkTimer) { const w = walkCmd(); set(w.cmd, w.label, false); } else set(withHead(WALK_ZERO, head), label, false);
   };
   const headMode = brain => brain?.running && (brain.mode === "walk" || (brain.mode === "sit" && !rising));
@@ -481,6 +495,9 @@ export function createRemote({root, state, log}) {
   };
   function headStart(id) {
     if (headHeld === id || refused(id) || !headUsable()) return;
+    if (HEAD_IDS[id][0] === "neck_pitch" && state().brain?.mode !== "walk") {
+      last.textContent = "Neck moves work only in Balance stand or walking"; return;
+    }
     headStop();
     headHeld = id;
     buttons.get(id).classList.add("held");
@@ -585,7 +602,7 @@ export function createRemote({root, state, log}) {
   const KEYS = {KeyT: "stand", KeyY: "stand61", KeyW: "walk", ArrowUp: "walk", KeyS: "back", ArrowDown: "back", KeyA: "left", ArrowLeft: "left",
     KeyD: "right", ArrowRight: "right", KeyQ: "kickL", KeyE: "kickR", KeyR: "sit", KeyG: "bend", KeyP: "pick",
     KeyB: "quack", Space: "stop", KeyX: "off", KeyI: "headUp", KeyK: "headDown", KeyJ: "headLeft", KeyL: "headRight",
-    KeyU: "tiltLeft", KeyO: "tiltRight", KeyH: "headReset"};
+    KeyU: "tiltLeft", KeyO: "tiltRight", KeyN: "neckFwd", KeyM: "neckBack", KeyH: "headReset"};
   window.addEventListener("keydown", e => {
     const id = KEYS[e.code];
     if (!id || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input, textarea, select")) return;

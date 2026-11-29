@@ -20,7 +20,7 @@ globalThis.fetch = async (url, {body}) => {
   return {json: async () => ({ok: true, wrote: b.cmd})};
 };
 
-const {walkCommand, stickCommand, headStep, headTargets, createRemote, modelLine, modelsHeader} = await import("../src/robot-remote.js");
+const {walkCommand, stickCommand, headStep, headTargets, withoutNeck, createRemote, modelLine, modelsHeader} = await import("../src/robot-remote.js");
 
 const ZERO = {mode: "walk", vx: 0, vy: 0, vtheta: 0, for_s: 1.5};
 const cmd = ids => walkCommand(new Set(ids)).cmd;
@@ -72,6 +72,16 @@ for (let i = 0; i < 20; i++) d = headStep(d, "head_pitch", 1);
 assert.equal(d.head_pitch, 1.1);
 assert.deepEqual(headTargets(d), {head_pitch: 1.45, head_yaw: -1.4, head_roll: 0.31});
 assert.deepEqual(headTargets({head_pitch: -1.1, head_yaw: 0, head_roll: -0.31}), {head_pitch: -0.75, head_yaw: 0, head_roll: -0.31});
+// neck: only the robot-run window, absolute -0.75 (approach NEAR_HEAD) to the default 0.3497; carried only once moved
+let n = null;
+for (let i = 0; i < 20; i++) n = headStep(n, "neck_pitch", -1);
+assert.equal(n.neck_pitch, -1.1);
+assert.equal(headTargets(n).neck_pitch, -0.75);
+for (let i = 0; i < 30; i++) n = headStep(n, "neck_pitch", 1);
+assert.equal(n.neck_pitch, 0);
+assert.equal(headTargets(n), null);
+assert.equal("neck_pitch" in headTargets({head_pitch: 0.2, head_yaw: 0, head_roll: 0}), false);
+assert.deepEqual(withoutNeck({head_pitch: 0.2, neck_pitch: -0.5}), {head_pitch: 0.2});
 // the default carries no head (null or all-zero deltas)
 assert.equal(headTargets(null), null);
 assert.equal(headTargets({head_pitch: 0, head_yaw: 0, head_roll: 0}), null);
