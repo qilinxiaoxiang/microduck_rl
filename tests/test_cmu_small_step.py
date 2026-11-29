@@ -98,7 +98,9 @@ def test_step_stop_reason():
     assert ss.step_stop_reason(a, 300, dict(small_disp_ratio=0.1, fall_share=0.0))
     assert ss.step_stop_reason(a, 300, dict(small_disp_ratio=0.5, fall_share=0.0)) is None
     assert ss.step_stop_reason(a, 250, dict(small_disp_ratio=0.1, fall_share=0.0)) is None
-    assert ss.step_stop_reason(a, 50, dict(small_disp_ratio=0.9, fall_share=0.4))
+    # 3c8d72ae: with a step-stop iteration set, the fall stop is read from that iteration on
+    assert ss.step_stop_reason(a, 50, dict(small_disp_ratio=0.9, fall_share=0.4)) is None
+    assert ss.step_stop_reason(a, 350, dict(small_disp_ratio=0.9, fall_share=0.4))
     assert ss.step_stop_reason(a, 300, dict(small_disp_ratio=float("nan"), fall_share=0.0))
 
 
@@ -108,6 +110,69 @@ def test_check_args():
     with pytest.raises(SystemExit):
         ss.check_small_step_args(_args(track_avg_tau=0.5))  # needs a variant
     ss.check_small_step_args(_args(track_variant="v2", track_avg_tau=0.5))
+
+
+def test_variant_table():
+    assert set(ss.KERNEL_OF) == set(ss.VARIANTS) - {"stock"}
+    assert ss.KERNEL_OF["v5"] == "v2" and ss.KERNEL_OF["v3"] == "v1"
+    c, v = torch.tensor([[0.10, 0.0]]), torch.tensor([[0.04, 0.0]])
+    assert float(ss.kernel_lin("v5", c, v)) == pytest.approx(float(ss.kernel_lin("v2", c, v)))
+    w = torch.tensor([0.30])
+    assert float(ss.kernel_ang("v5", w, torch.zeros(1))) == pytest.approx(float(ss.kernel_ang("v2", w, torch.zeros(1))))
+
+
+def _fake_cfg(monkeypatch):
+    import sys
+    import types
+
+    class RewardTermCfg(SimpleNamespace):
+        pass
+    mod = types.ModuleType("mjlab.managers")
+    mod.RewardTermCfg = RewardTermCfg
+    monkeypatch.setitem(sys.modules, "mjlab", types.ModuleType("mjlab"))
+    monkeypatch.setitem(sys.modules, "mjlab.managers", mod)
+    return SimpleNamespace(rewards={"track_linear_velocity": SimpleNamespace(weight=2.0),
+                                    "track_angular_velocity": SimpleNamespace(weight=2.0),
+                                    "air_time": SimpleNamespace(func=lambda env, **p: None, weight=3.0)})
+
+
+@pytest.mark.parametrize("variant,pw,kernel", [("v3", None, "v1"), ("v3", 4.0, "v1"), ("v5", None, "v2"),
+                                               ("v5", 3.0, "v2")])
+def test_progress_variants_record(monkeypatch, variant, pw, kernel):
+    cfg = _fake_cfg(monkeypatch)
+    a = _args(track_variant=variant) if pw is None else _args(track_variant=variant, progress_weight=pw)
+    rec = ss.apply_small_step_options(cfg, a)
+    want = ss.PROGRESS_WEIGHT if pw is None else pw
+    assert rec["kernel"] == kernel and cfg.rewards["track_linear_velocity"].params["variant"] == kernel
+    assert cfg.rewards["small_progress"].weight == want
+    assert rec["progress"] == dict(weight=want, overshoot_at=ss.OVERSHOOT_AT, overshoot_cost=ss.OVERSHOOT_COST)
+    assert "air_time_small" not in rec
+
+
+def test_v3_default_is_n2_config(monkeypatch):
+    """v3 without --progress-weight is the N2 config: weight 2.0, record unchanged."""
+    cfg = _fake_cfg(monkeypatch)
+    rec = ss.apply_small_step_options(cfg, _args(track_variant="v3"))
+    assert rec == dict(variant="v3", kernel="v1", tau_s=0.25, weights=[2.0, 2.0], decoupled_off_axis=True,
+                       progress=dict(weight=2.0, overshoot_at=1.5, overshoot_cost=0.5))
+
+
+def test_no_progress_term_outside_v3_v5(monkeypatch):
+    for v in ("v1", "v2", "v4"):
+        cfg = _fake_cfg(monkeypatch)
+        rec = ss.apply_small_step_options(cfg, _args(track_variant=v))
+        assert "small_progress" not in cfg.rewards and "progress" not in rec
+
+
+def test_progress_weight_checks():
+    with pytest.raises(SystemExit):
+        ss.check_small_step_args(_args(track_variant="v2", progress_weight=4.0))
+    with pytest.raises(SystemExit):
+        ss.check_small_step_args(_args(progress_weight=4.0))  # stock
+    with pytest.raises(SystemExit):
+        ss.check_small_step_args(_args(track_variant="v3", progress_weight=0.0))
+    ss.check_small_step_args(_args(track_variant="v3", progress_weight=4.0))
+    ss.check_small_step_args(_args(track_variant="v5"))
 
 
 def test_near_back_kind():

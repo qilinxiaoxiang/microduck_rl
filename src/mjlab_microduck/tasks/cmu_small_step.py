@@ -19,7 +19,11 @@ air_time and action_rate added, stepping at 0.10 earns 0.35 per s LESS than stan
   v3     v1 + reward small_progress, weight 2.0: clip(v.c / |c|^2, 0, 1) - 0.5 max(0, v.c / |c|^2 - 1.5) on the
          averaged planar velocity for |c_xy| > 0.03, and on w_z / c_wz for in-place turns |c_wz| > 0.03, |c_xy| <= 0.03.
   v4     v2 + air_time value x 1.5 (weight 3.0 -> 4.5) on envs whose command lies in 0.03 < |c_xy| + |c_wz| <= 0.20.
+  v5     v2 + the same small_progress term as v3 (battery-walk stage N3, 2026-11-28).
 Weights stay 2.0 / 2.0 (microduck_velocity_env_cfg.py:342-345).
+
+--progress-weight W   weight of small_progress for v3 and v5 (default 2.0 = PROGRESS_WEIGHT, so v3 without the flag is the
+  N2 config); any other value needs v3 or v5. Recorded in run_record.json under small_step.progress.weight.
 
 --reset-action-std X   after --init-checkpoint is loaded, set the actor's action std to X (N1 sat at 0.21 the whole run;
   the from-scratch recipe starts at init_std 1.0). Applied by the worker (reset_action_std).
@@ -35,7 +39,9 @@ import argparse
 
 import torch
 
-VARIANTS = ("stock", "v1", "v2", "v3", "v4")
+VARIANTS = ("stock", "v1", "v2", "v3", "v4", "v5")
+KERNEL_OF = {"v1": "v1", "v2": "v2", "v3": "v1", "v4": "v2", "v5": "v2"}
+PROGRESS_VARIANTS = ("v3", "v5")
 S2_LIN, S2_ANG = 0.1, 0.5          # microduck_velocity_env_cfg.py:343, :345
 REL_FLOOR_LIN, REL_FLOOR_ANG, REL_K = 0.03, 0.10, 0.25
 SMALL_LO, SMALL_HI = 0.03, 0.20
@@ -145,7 +151,9 @@ def add_small_step_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--track-variant", choices=VARIANTS, default="stock",
                         help="tracking reward variant (cmu_small_step.py; default stock = unchanged)")
     parser.add_argument("--track-avg-tau", type=float, default=0.25,
-                        help="EMA time constant (s) of the base velocity the v1-v4 kernels read (default 0.25)")
+                        help="EMA time constant (s) of the base velocity the v1-v5 kernels read (default 0.25)")
+    parser.add_argument("--progress-weight", type=float, default=PROGRESS_WEIGHT,
+                        help=f"weight of the small_progress term for v3 and v5 (default {PROGRESS_WEIGHT})")
     parser.add_argument("--reset-action-std", type=float, default=None,
                         help="after --init-checkpoint: set the actor's action std to this value (default: keep)")
     parser.add_argument("--step-stop-iter", type=int, default=0,
@@ -159,7 +167,12 @@ def check_small_step_args(args) -> None:
     if args.track_avg_tau <= 0.0:
         raise SystemExit("--track-avg-tau must be > 0")
     if args.track_avg_tau != 0.25 and args.track_variant == "stock":
-        raise SystemExit("--track-avg-tau needs --track-variant v1..v4")
+        raise SystemExit("--track-avg-tau needs --track-variant v1..v5")
+    pw = getattr(args, "progress_weight", PROGRESS_WEIGHT)
+    if not pw > 0.0:
+        raise SystemExit("--progress-weight must be > 0")
+    if pw != PROGRESS_WEIGHT and args.track_variant not in PROGRESS_VARIANTS:
+        raise SystemExit("--progress-weight needs --track-variant v3 or v5")
     if args.reset_action_std is not None and not (0.0 < args.reset_action_std <= 2.0):
         raise SystemExit("--reset-action-std must lie in (0, 2]")
     if args.reset_action_std is not None and not getattr(args, "init_checkpoint", None):
@@ -180,17 +193,18 @@ def apply_small_step_options(env_cfg, args) -> dict | None:
     assert getattr(env_cfg, "scale_rewards_by_dt", True)
     tau = float(args.track_avg_tau)
     rl, ra = env_cfg.rewards["track_linear_velocity"], env_cfg.rewards["track_angular_velocity"]
-    kv = "v2" if v == "v4" else ("v1" if v == "v3" else v)
+    kv = KERNEL_OF[v]
     env_cfg.rewards["track_linear_velocity"] = RewardTermCfg(
         func=small_track_lin, weight=rl.weight, params=dict(variant=kv, tau=tau, command_name="twist"))
     env_cfg.rewards["track_angular_velocity"] = RewardTermCfg(
         func=small_track_ang, weight=ra.weight, params=dict(variant=kv, tau=tau, command_name="twist"))
     rec = dict(variant=v, kernel=kv, tau_s=tau, weights=[rl.weight, ra.weight], decoupled_off_axis=True)
-    if v == "v3":
+    if v in PROGRESS_VARIANTS:
+        pw = float(getattr(args, "progress_weight", PROGRESS_WEIGHT))
         assert "small_progress" not in env_cfg.rewards
-        env_cfg.rewards["small_progress"] = RewardTermCfg(func=small_progress, weight=PROGRESS_WEIGHT,
+        env_cfg.rewards["small_progress"] = RewardTermCfg(func=small_progress, weight=pw,
                                                           params=dict(tau=tau, command_name="twist"))
-        rec["progress"] = dict(weight=PROGRESS_WEIGHT, overshoot_at=OVERSHOOT_AT, overshoot_cost=OVERSHOOT_COST)
+        rec["progress"] = dict(weight=pw, overshoot_at=OVERSHOOT_AT, overshoot_cost=OVERSHOOT_COST)
     if v == "v4":
         at = env_cfg.rewards["air_time"]
         at.func = make_air_small(at.func)
