@@ -1185,7 +1185,7 @@ def resolve_model(args):
 
 def run(args):
     zero = {k: float(v) for k, v in args.zero}
-    c0 = cfg(0.09, model=args.model, kp=200, voltage=args.volt)
+    c0 = cfg(0.0 if args.model == "stock" else 0.09, model=args.model, kp=200, voltage=args.volt)
     # sliding friction of the floor and of every geom on both foot bodies: all geoms share priority 0, so MuJoCo takes
     # the larger of the two and the foot-floor contact gets exactly this value (1.0 is the model's own)
     c0["friction"] = args.floor_mu
@@ -2037,8 +2037,9 @@ def main():
                          "model config's current_limit (1.47 A today). The robot's factory XL330 limit is 1.75 A "
                          "(CURRENT-STATE.json leg_torque_limit). The row then reports the walk-window share of steps "
                          "where the current limiter binds, per leg group (clamp_share)")
-    ap.add_argument("--model", choices=("v19", "asbuilt"), default="v19",
-                    help="mass model: v19 (default) or asbuilt (2026-10-15, D-007 bench backpack)")
+    ap.add_argument("--model", choices=("v19", "asbuilt", "stock"), default="v19",
+                    help="mass model: v19 (default; the CMU robot as built 2026-10-14), asbuilt (2026-10-15, D-007 bench backpack) or "
+                         "stock (Pollen's official MJCF with no CMU mass manifest and no battery removal: the body upstream trains on)")
     ap.add_argument("--manifest", default=None,
                     help="signed-part mass manifest instead of the model's own; 'current' = microduck_rl/cmu/model/current.json, "
                          "the robot as it is now (any other model needs --historical-model)")
