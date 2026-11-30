@@ -132,6 +132,10 @@ NEAR_POSE_SIGMA = (0.03, 0.10)  # m, rad (--near-pose-sigma)
 NEAR_POSE_WEIGHT = 1.0  # --near-pose-weight
 NEAR_SAMPLE_AFTER_RELEASE_S = 1.0
 NEAR_STAT_NAMES = ("near_presses_per_episode", "near_pos_err_m", "near_yaw_err_rad")
+# --near-back (battery-walk N2, default off): a sixth kind near_back, vx -U NEAR_BACK_VX, and forward widened to
+# NEAR_BACK_VX as well, so backward is half of the vx presses (brief 2026-11-28: |vx| 0.04-0.15, backward >= 40 %)
+NEAR_BACK_KINDS = NEAR_KINDS + ("near_back",)
+NEAR_BACK_VX = (0.04, 0.15)
 
 
 def _pitch_delta_range():
@@ -140,16 +144,17 @@ def _pitch_delta_range():
     return lo, hi
 
 
-def draw_near_twist(n: int, device) -> tuple[torch.Tensor, torch.Tensor]:
+def draw_near_twist(n: int, device, back: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
     """(want (n, 3), kind (n,) index into NEAR_KINDS): the five kinds in equal shares, one nonzero component each.
-    No backward kind: see the module docstring."""
-    kind = torch.randint(0, len(NEAR_KINDS), (n,), device=device)
-    vx = torch.empty(n, device=device).uniform_(*NEAR_VX)
+    No backward kind unless back (--near-back): then NEAR_BACK_KINDS, six in equal shares, |vx| U NEAR_BACK_VX."""
+    kinds = NEAR_BACK_KINDS if back else NEAR_KINDS
+    kind = torch.randint(0, len(kinds), (n,), device=device)
+    vx = torch.empty(n, device=device).uniform_(*(NEAR_BACK_VX if back else NEAR_VX))
     vy = torch.empty(n, device=device).uniform_(*NEAR_VY)
     wz = torch.empty(n, device=device).uniform_(*NEAR_WZ)
     zero = torch.zeros(n, device=device)
     want = torch.zeros(n, 3, device=device)
-    want[:, 0] = torch.where(kind == 0, vx, zero)
+    want[:, 0] = torch.where(kind == 0, vx, torch.where(kind == 5, -vx, zero))
     want[:, 1] = torch.where(kind == 1, vy, torch.where(kind == 2, -vy, zero))
     want[:, 2] = torch.where(kind == 3, wz, torch.where(kind == 4, -wz, zero))
     return want, kind
@@ -344,7 +349,7 @@ class PressVelocityCommand(HeadingHoldVelocityCommand):
             near = self.is_near_env[ids]
             k = int(near.sum())
             if k:
-                nw, nk = draw_near_twist(k, dev)
+                nw, nk = draw_near_twist(k, dev, back=bool(getattr(self.cfg, "near_back", False)))
                 want[near] = nw
                 kind[near] = len(KINDS) + nk  # near kinds are KINDS + NEAR_KINDS indices
                 hold[near] = torch.empty(k, device=dev).uniform_(*NEAR_HOLD_S)
@@ -555,6 +560,7 @@ class PressVelocityCommandCfg(HeadingHoldVelocityCommandCfg):
     near_press_share: float = 0.0
     near_pose_sigma: tuple[float, float] = NEAR_POSE_SIGMA
     near_pose_weight: float = NEAR_POSE_WEIGHT
+    near_back: bool = False
 
     def build(self, env) -> PressVelocityCommand:
         return PressVelocityCommand(self, env)
@@ -605,6 +611,9 @@ def add_press_arguments(parser: argparse.ArgumentParser) -> None:
                         help="near_pose reward Gaussian widths: position (m) and yaw (rad) (default 0.03 0.10)")
     parser.add_argument("--near-pose-weight", type=float, default=NEAR_POSE_WEIGHT,
                         help="near_pose reward weight (times the value per s; default 1.0)")
+    parser.add_argument("--near-back", action="store_true",
+                        help="near presses add a backward kind (vx -0.04..-0.15) and forward widens to 0.04..0.15 "
+                             "(needs --near-press-share > 0)")
 
 
 def _check(args) -> None:
@@ -632,6 +641,8 @@ def _check(args) -> None:
         raise SystemExit("--near-pose-sigma needs two widths > 0 (m, rad)")
     if not w > 0.0:
         raise SystemExit("--near-pose-weight must be > 0")
+    if getattr(args, "near_back", False) and q == 0.0:
+        raise SystemExit("--near-back needs --near-press-share > 0")
     if q == 0.0 and ((sp, sy) != NEAR_POSE_SIGMA or w != NEAR_POSE_WEIGHT):
         raise SystemExit("--near-pose-sigma / --near-pose-weight need --near-press-share > 0")
 
@@ -663,6 +674,8 @@ def apply_press_options(env_cfg, args) -> dict | None:
     assert isinstance(old, VelocityCommandCommandOnlyCfg), type(old)
     q, sigma, w = _near(args)
     near_kw = dict(near_press_share=q, near_pose_sigma=sigma, near_pose_weight=w) if q > 0.0 else {}
+    if q > 0.0 and getattr(args, "near_back", False):
+        near_kw["near_back"] = True
     env_cfg.commands["twist"] = PressVelocityCommandCfg(
         **vars(old), settled_start_share=float(args.settled_start_share), press_path=args.press_path,
         phone_head_share=float(args.phone_head_share), settled_max_wait=_max_wait(args), **near_kw)
@@ -710,8 +723,9 @@ def press_record(args) -> dict:
     rec["near_press_share"] = q
     if q > 0.0:
         rec["near"] = dict(
-            share_of_settled=q, kinds=list(NEAR_KINDS), shares="equal", one_nonzero_component=True,
-            vx_abs=list(NEAR_VX), vy_abs=list(NEAR_VY), wz_abs_in_place=list(NEAR_WZ), hold_s=list(NEAR_HOLD_S),
+            share_of_settled=q, kinds=list(NEAR_BACK_KINDS if getattr(args, "near_back", False) else NEAR_KINDS),
+            shares="equal", one_nonzero_component=True,
+            vx_abs=list(NEAR_BACK_VX if getattr(args, "near_back", False) else NEAR_VX), vy_abs=list(NEAR_VY), wz_abs_in_place=list(NEAR_WZ), hold_s=list(NEAR_HOLD_S),
             dwell_s=list(NEAR_DWELL_S), quiet_and_max_wait="as the settled presses", delivery="deployed BrainTurnLaw",
             head=dict(look_down_p=NEAR_LOOK_P, neck_pitch_abs=NEAR_NECK_ABS, head_pitch_abs=list(NEAR_HEAD_PITCH_ABS),
                       defaults=dict(neck_pitch=HEAD_DEFAULT_NECK, head_pitch=HEAD_DEFAULT_PITCH),

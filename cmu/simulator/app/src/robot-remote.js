@@ -23,14 +23,25 @@ import { batteryText } from "./battery-percent.js";
 // takes it over after a confirm. Stop and Torque off always go through and hand the lease to whoever pressed them, so the old
 // driver's held-walk repeats cannot overwrite the stop. Only the Stop button marks its zero-velocity walk "stop": the same
 // command from Balance stand or a head button moves the robot, and walkStop's belongs to a page that may have lost the lease.
+// Pick ball (Shawn 2026-11-28): one camera-aimed bend and bite, guide/firmware/mac/pickrun.py run by the bridge
+// (POST /api/a7z/pick). Enabled only in walk mode, torque on, standing still (no walk, stick or head key held), and paused
+// by the overheat guard like the other policies. While it runs this page writes nothing (pickrun and pick_map own the
+// control file; the bridge holds the lease for them and refuses its pages' commands): every button but Stop and Torque off
+// is disabled, the status line says "Picking…", and Stop or Torque off ends the pick (the bridge writes the stop, kills
+// the pick, writes it again). The bridge's {"pick": ...} message (robot-live.js -> showPick) carries the result line.
+// "Bend / Rise" stays Pollen's groundpick61 (it falls backward at the bottom on the 918 g body, robot 2026-11-24).
 // Backpack switch: Charger pack / Battery pack tells the brain which pack is on ({"op": "supply"}): the charger pack runs without the
 // low-battery guard, the 2S pack with it from the first sample. Switching restarts an idle brain; a driving one keeps the
 // old setting until Stop. Unset (auto) the brain guesses from the voltage, which can take the charger for a battery.
 // Small step (F): {"mode": "step", "dx": STEP_DX, "id": "new"}, the nudge policy steps STEP_DX forward from where the feet
 // stand (walk_brain leg odometry) and stands still there; from Balance stand only; Stop hands back to walk61 at zero.
-// Dock (N): "Dock to ball" runs seepick.py --dock-only (dockpick.py: find the ball nearby, the learned dock to the
-// kneel's start spot, then hold there in the small step's mode; a7z-bridge.mjs PICK_VARIANTS, POST /api/a7z/pick). It replaced the two pick buttons
-// (the baseline T2 pick and revision r1) until dock + kneel is ready. Starts from Balance stand; Stop also ends the run.
+// Dock (Z; N until main's Neck forward took it): "Dock to ball" runs seepick.py --dock-only (dockpick.py: find the ball
+// nearby, the learned dock to the kneel's start spot, then hold there in the small step's mode). Starts from Balance stand;
+// Stop also ends the run.
+// The two pick methods, side by side: "Pick ball (Shawn)" (P, above: pickrun.py) and "Pick-rise (Michael)" (C):
+// cmu/step/pickrise.py on the A7Z's staging tree (step-look walk, then the dk kneel, hold-on, then monitor;
+// cmu/pick_rise/EXPERIMENT-pickrise.md). Dock and Pick-rise go through the bridge's second pick route
+// (a7z-bridge.mjs ALT_PICK_VARIANTS, POST /api/a7z/altpick, message {"altPick": ...}); one pick of either kind at a time.
 
 import {thermalGate, POLICY_ACTS} from "./robot-thermal.js";
 
@@ -62,10 +73,17 @@ const WALK_IDS = {walk: 0, back: 0, left: 1, right: -1}; // held id -> sign of t
 // eases toward the target with its EMA.
 const HEAD_DEFAULT = {head_pitch: 0.3497, head_yaw: 0, head_roll: 0};
 const HEAD_RANGE = {head_pitch: 1.10, head_yaw: 1.40, head_roll: 0.31};
-const HEAD_STEP = {head_pitch: 0.1, head_yaw: 0.1, head_roll: 0.05};
+const HEAD_STEP = {head_pitch: 0.1, head_yaw: 0.1, head_roll: 0.05, neck_pitch: 0.1};
+// Neck (Shawn 2026-11-28: "遥控上似乎没有脖子前伸这个按钮 ... 加上脖子控制吧"). Only the robot-run window: absolute
+// neck_pitch -0.75 (approach.py NEAR_HEAD, the lowest look) to the default 0.3497, i.e. deltas -1.10..0; neck_pitch -
+// brings the neck forward and down. The S3 walking policy follows it on the robot: commanded -0.75 read -0.60 to -0.68
+// in walk mode (brain log app1128-193319, 21:16-21:29). Walk mode only; the neck target is left out of sit commands
+// (sitstand61 with a neck command has not run on the robot), and a command carries neck_pitch only once it is moved.
+const NECK_DEFAULT = 0.3497, NECK_MIN = -1.10, NECK_MAX = 0;
 const HEAD_REPEAT_MS = 200;
 const HEAD_IDS = {headUp: ["head_pitch", -1], headDown: ["head_pitch", 1], headLeft: ["head_yaw", 1],
-  headRight: ["head_yaw", -1], tiltLeft: ["head_roll", 1], tiltRight: ["head_roll", -1]}; // id -> [joint, sign]
+  headRight: ["head_yaw", -1], tiltLeft: ["head_roll", 1], tiltRight: ["head_roll", -1],
+  neckFwd: ["neck_pitch", -1], neckBack: ["neck_pitch", 1]}; // id -> [joint, sign]
 const GP_LOW = 0.33, GP_UP = 1.0; // ground pick: lowest pose (as-built sim 2026-10-16), then rise and rest standing
 const WALK_ZERO = {mode: "walk", vx: 0, vy: 0, vtheta: 0};
 const NAME_KEY = "duck-driver-name";
@@ -92,15 +110,19 @@ const TORQUE_ACTS = new Set(["stand", "stand61", "bend"]); // walk_brain.Brain.T
 // Head deltas from the default (null = default) -> one joint stepped by sign * HEAD_STEP, clamped to HEAD_RANGE.
 export function headStep(delta, joint, sign) {
   const d = {head_pitch: 0, head_yaw: 0, head_roll: 0, ...delta};
-  const r = HEAD_RANGE[joint];
-  d[joint] = Math.round(Math.min(r, Math.max(-r, d[joint] + sign * HEAD_STEP[joint])) * 1000) / 1000;
+  const [lo, hi] = joint === "neck_pitch" ? [NECK_MIN, NECK_MAX] : [-HEAD_RANGE[joint], HEAD_RANGE[joint]];
+  d[joint] = Math.round(Math.min(hi, Math.max(lo, (d[joint] ?? 0) + sign * HEAD_STEP[joint])) * 1000) / 1000;
   return d;
 }
+// The head deltas without the neck: sit commands never carry a neck target.
+export const withoutNeck = delta => { if (!delta) return delta; const {neck_pitch, ...rest} = delta; return rest; };
 // Head deltas -> the command's "head" dict (absolute model rad), or null at the default so the command carries none
 // (a quack moves the head only without a head command, walk_wired.quack_head_block).
 export function headTargets(delta) {
   if (!delta || Object.values(delta).every(v => v === 0)) return null;
-  return Object.fromEntries(Object.entries(HEAD_DEFAULT).map(([n, v]) => [n, Math.round((v + (delta[n] ?? 0)) * 1000) / 1000]));
+  const head = Object.fromEntries(Object.entries(HEAD_DEFAULT).map(([n, v]) => [n, Math.round((v + (delta[n] ?? 0)) * 1000) / 1000]));
+  if (delta.neck_pitch) head.neck_pitch = Math.round((NECK_DEFAULT + delta.neck_pitch) * 1000) / 1000;
+  return head;
 }
 export const withHead = (cmd, delta) => { const head = headTargets(delta); return head ? {...cmd, head} : cmd; };
 
@@ -157,11 +179,17 @@ const ACTIONS = [
   {id: "sit", key: "R", label: "Sit / Stand up", hint: "Press again to stand up"},
   {id: "bend", key: "G", label: "Bend / Rise", hint: "Press again to rise"},
   {id: "stepFwd", key: "F", label: "Small step", hint: "Steps about 3 cm forward with the small-step policy and stands still there (start from Balance stand)"},
-  {id: "pickDock", key: "N", label: "Dock to ball", hint: "Orange ball 10-50 cm in front: finds it, steps up to stop just behind it (no pick) and stands still there, like Small step (start from Balance stand)"},
+  {id: "pickDock", key: "Z", label: "Dock to ball", hint: "Orange ball 10-50 cm in front: finds it, steps up to stop just behind it (no pick) and stands still there, like Small step (start from Balance stand)"},
+  // the two pick methods side by side: Shawn's (pickrun.py, one bite at a ball in front) and Michael's (pickrise.py)
+  {id: "pick", key: "P", label: "Pick ball (Shawn)", hint: "Shawn's method: ball in view in front of the feet; one bite (pickrun.py)"},
+  {id: "pickRise", key: "C", label: "Pick-rise (Michael)", hint: "Michael's method: orange ball 30-45 cm ahead; step-look walk, kneel, bite, rise, hold 5 s, then hold the pose (pickrise.py, start from Balance stand)"},
 ];
-const PICK_IDS = {pickDock: "dock"};
-const PICK_NAMES = {dock: "Dock to ball"};
-const PICK_STATES = {running: "running", done: "done", failed: "failed", stopped: "stopped"};
+const PICK_IDLE_HINT = "Pick ball starts from Balance stand: walk mode, torque on, standing still";
+// pick-and-rise (Michael's) runs on the A7Z through the bridge's second pick route (POST /api/a7z/altpick,
+// a7z-bridge.mjs ALT_PICK_VARIANTS); main's PICK_* / pick / showPick above and below are Shawn's Pick ball
+const ALT_PICK_IDS = {pickDock: "dock", pickRise: "pickrise"};
+const ALT_PICK_NAMES = {dock: "Dock to ball", pickrise: "Pick-rise"};
+const ALT_PICK_STATES = {running: "running", done: "done", failed: "failed", stopped: "stopped"};
 // Head row: closed-loop stand or walking only.
 const HEAD_HINT = "Works in Balance stand, walking or sitting; hold to keep moving";
 const HEAD_ACTIONS = [
@@ -171,7 +199,9 @@ const HEAD_ACTIONS = [
   {id: "headRight", key: "L", label: "Look right", hint: HEAD_HINT},
   {id: "tiltLeft", key: "U", label: "Tilt left", hint: HEAD_HINT},
   {id: "tiltRight", key: "O", label: "Tilt right", hint: HEAD_HINT},
-  {id: "headReset", key: "H", label: "Center", hint: "Head back to its default pose"},
+  {id: "neckFwd", key: "N", label: "Neck forward", hint: "Walk mode only; neck forward and down, hold to keep moving"},
+  {id: "neckBack", key: "M", label: "Neck back", hint: "Walk mode only; neck back toward its default"},
+  {id: "headReset", key: "H", label: "Center", hint: "Head and neck back to their default pose"},
 ];
 const ALL_ACTIONS = [...ACTIONS, ...HEAD_ACTIONS];
 
@@ -191,6 +221,8 @@ const ACTION_MODELS = {
   kickR: {slot: "kick_right", then: "then stand61"},
   sit: {slot: "sitstand", then: "then stand61"},
   bend: {slot: "groundpick", then: "then stand61"},
+  pick: {slot: "seepick", then: "then walk mode"},
+  pickRise: {slot: "seepickpix_dk", then: "after a step-look walk on walk61; holds the pose"},
 };
 const GATE_PASS = "verdict: candidate matches or beats the reference on every real case";  // deploy_policy.py PASS
 const hash8 = f => f.sha256.slice(0, 8);
@@ -303,6 +335,7 @@ export function createRemote({root, state, log}) {
   };
   for (const b of supplyButtons) b.addEventListener("click", async () => {
     const value = b.dataset.supply, label = b.textContent;
+    if (picking()) { last.textContent = "Picking… only Stop and Torque off work until it ends"; return; }
     if (!state().online) { last.textContent = `Did not switch to "${label}": A7Z is offline`; return; }
     last.textContent = `Switching to "${label}"…`;
     try {
@@ -317,6 +350,7 @@ export function createRemote({root, state, log}) {
     } catch (e) { last.textContent = `Switching to "${label}" failed: ${e.message}`; }
   });
   takeEl.addEventListener("click", async () => {
+    if (picking()) { last.textContent = "Picking… only Stop and Torque off work until it ends"; return; }
     if (!driver || !confirm(`Take over from ${driver.name}? Their key presses will be refused after this.`)) return;
     try {
       const a = await (await fetch("/api/a7z/cmd", {method: "POST", headers: {"Content-Type": "application/json"},
@@ -326,23 +360,24 @@ export function createRemote({root, state, log}) {
     } catch (e) { last.textContent = `Take-over failed: ${e.message}`; }
   });
   const last = root.querySelector("[data-last]");
-  let pick = null; // the bridge's pick run: {state, variant, line}
-  async function pickPost(body) {
-    const r = await fetch("/api/a7z/pick", {method: "POST", headers: {"Content-Type": "application/json"},
+  let altPick = null; // the bridge's pick-and-rise run (Dock to ball, Pick-rise): {state, variant, line}
+  async function altPickPost(body) {
+    const r = await fetch("/api/a7z/altpick", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({...body, client: me()})});
     return r.json();
   }
-  async function pickStart(variant) {
-    const name = PICK_NAMES[variant], {online, brain} = state();
+  async function altPickStart(variant) {
+    const name = ALT_PICK_NAMES[variant], {online, brain} = state();
     if (!online) { last.textContent = `Did not send "${name}": A7Z is offline`; return; }
     // a dock ends in the small step's hold (dockpick.DOCK_ONLY_END), so another press can start from there, as F does
     if (!brain?.running || (brain.mode !== "walk" && brain.mode !== "step") || !brain.torque) {
       last.textContent = `"${name}" starts from standing: press "Balance stand", then "${name}" once it stands steady`; return;
     }
-    if (pick?.state === "running") { last.textContent = `"${PICK_NAMES[pick.variant]}" is already running: press "Stop" first`; return; }
+    if (altPick?.state === "running") { last.textContent = `"${ALT_PICK_NAMES[altPick.variant]}" is already running: press "Stop" first`; return; }
+    if (picking()) { last.textContent = `"Pick ball" is running: press "Stop" first`; return; }
     last.textContent = `Starting "${name}"…`;
     try {
-      const a = await pickPost({op: "start", variant});
+      const a = await altPickPost({op: "start", variant});
       if (a.busy) { showDriver(a.driver); last.textContent = `Did not send "${name}": ${a.error}`; return; }
       if (!a.ok) { last.textContent = `"${name}" failed: ${a.error}`; log(`Remote failed: ${name} (${a.error})`); return; }
       log(`Remote: ${name}`);
@@ -352,8 +387,13 @@ export function createRemote({root, state, log}) {
   let walkTimer = null, busy = false, gate = {blocked: false, reasons: []};
   // Stand up was sent and the brain still reports sit: a head write now ({"mode": "sit"}) would sit it down again
   let rising = false;
-  const gated = id => POLICY_ACTS.has(id) || id in HEAD_IDS || id === "headReset"; // head moves run on stand61/walk61
+  const gated = id => POLICY_ACTS.has(id) || id === "pick" || id in HEAD_IDS || id === "headReset"; // head moves run on stand61/walk61
+  // the bridge's last {"pick": ...}: while it runs or stops, only Stop and Torque off may write
+  let pick = null;
+  const picking = () => pick?.state === "running" || pick?.state === "stopping";
+  const PICK_FREE = new Set(["stop", "off"]);
   const refused = id => {
+    if (picking() && !PICK_FREE.has(id)) { last.textContent = "Picking… only Stop and Torque off work until it ends"; return true; }
     if (!gated(id) || !gate.blocked) return false;
     last.textContent = `Overheat guard, not sent: ${gate.reasons.join("; ")}`;
     return true;
@@ -363,7 +403,8 @@ export function createRemote({root, state, log}) {
   const headEl = root.querySelector("[data-head]");
   const showHead = () => {
     const d = head ?? {}, f = (v, pos, neg) => !v ? "" : `${v > 0 ? pos : neg} ${Math.abs(v).toFixed(2)}`;
-    headEl.textContent = [f(-(d.head_pitch ?? 0), "up", "down"), f(d.head_yaw ?? 0, "left", "right"), f(d.head_roll ?? 0, "tilt left", "tilt right")]
+    headEl.textContent = [f(-(d.head_pitch ?? 0), "up", "down"), f(d.head_yaw ?? 0, "left", "right"), f(d.head_roll ?? 0, "tilt left", "tilt right"),
+      f(-(d.neck_pitch ?? 0), "neck forward", "neck back")]
       .filter(Boolean).join(" · ") || "default pose";
   };
 
@@ -488,7 +529,7 @@ export function createRemote({root, state, log}) {
 
   // Head: the target lives in the page; walking, the next walk write carries it, standing, a zero command with it.
   const headSend = label => {
-    if (state().brain?.mode === "sit") set(withHead({mode: "sit"}, head), label, false);
+    if (state().brain?.mode === "sit") set(withHead({mode: "sit"}, withoutNeck(head)), label, false);
     else if (walkTimer) { const w = walkCmd(); set(w.cmd, w.label, false); } else set(withHead(WALK_ZERO, head), label, false);
   };
   const headMode = brain => brain?.running && (brain.mode === "walk" || (brain.mode === "sit" && !rising));
@@ -499,6 +540,9 @@ export function createRemote({root, state, log}) {
   };
   function headStart(id) {
     if (headHeld === id || refused(id) || !headUsable()) return;
+    if (HEAD_IDS[id][0] === "neck_pitch" && state().brain?.mode !== "walk") {
+      last.textContent = "Neck moves work only in Balance stand or walking"; return;
+    }
     headStop();
     headHeld = id;
     buttons.get(id).classList.add("held");
@@ -519,6 +563,34 @@ export function createRemote({root, state, log}) {
   // The robot left walk mode (open-loop stand, sit, kick, off, a restarted brain): its head is no longer ours.
   const headForget = () => { headStop(); head = null; showHead(); };
 
+  // walk mode, torque on, nothing held or walking: the stand pickrun itself waits for
+  const pickReady = () => {
+    const {online, brain} = state();
+    return online && brain?.running && brain.mode === "walk" && brain.torque && !walkTimer && !held.size && !stick && !headHeld;
+  };
+  async function startPick() {
+    if (!pickReady()) { last.textContent = PICK_IDLE_HINT; return; }
+    if (altPick?.state === "running") { last.textContent = `"${ALT_PICK_NAMES[altPick.variant]}" is running: press "Stop" first`; return; }
+    headForget();  // pick_map aims the head itself; the page's target is no longer ours
+    last.textContent = "Starting the pick…";
+    try {
+      const r = await fetch("/api/a7z/pick", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({client: me()})});
+      const a = await r.json();
+      if (a.ok) { showPick(a.pick); log("Remote: Pick ball"); return; }
+      if (a.busy) showDriver(a.driver);
+      if (a.pick) showPick(a.pick);
+      last.textContent = `Did not start "Pick ball": ${a.error}`;
+    } catch (e) { last.textContent = `"Pick ball" failed: ${e.message}`; }
+  }
+  function showPick(p) {
+    const before = pick;
+    pick = p ?? null;
+    if (!pick || (before?.state === pick.state && before?.line === pick.line && before?.started === pick.started)) return;
+    last.textContent = pick.line ?? `Pick: ${pick.state}`;
+    if (!picking() && before && (before.state === "running" || before.state === "stopping")) log(`Remote: ${pick.line}`);
+  }
+
   async function act(id) {
     if (busy) { last.textContent = "The last command is still running, tap again once it finishes"; return; }
     if (refused(id)) return;
@@ -527,6 +599,7 @@ export function createRemote({root, state, log}) {
       last.textContent = "Release Forward before kicking: a kick while walking lifts the foot only about 1 cm";
       return;
     }
+    if (id === "pick") return startPick();
     busy = true;
     root.classList.add("busy");
     const mode = state().brain?.running ? state().brain?.mode : undefined;
@@ -547,11 +620,11 @@ export function createRemote({root, state, log}) {
         last.textContent = "Small step starts from standing: press \"Balance stand\" first";
       else if (id === "stepFwd") await set({mode: "step", dx: STEP_DX, dy: 0, dyaw: 0, id: "new"}, "Small step");
       else if (id === "quack") await post({op: "merge", patch: {quack: "new"}}, "Quack");
-      else if (id in PICK_IDS) await pickStart(PICK_IDS[id]);
+      else if (id in ALT_PICK_IDS) await altPickStart(ALT_PICK_IDS[id]);
       else if (id === "off") { walkStop(); await set({mode: "off"}, "Torque off"); }
       else if (id === "stop") {
         walkStop();
-        if (pick?.state === "running") await pickPost({op: "stop"}).catch(() => {});
+        if (altPick?.state === "running") await altPickPost({op: "stop"}).catch(() => {});
         // Walking or kicking: zero velocity, walk61 brings its stride to rest. Anywhere else (sit, ground pick,
         // stand): monitor holds the present goals with torque on, the stop walk_wired.py documents.
         if (mode !== "walk") headForget();
@@ -578,9 +651,10 @@ export function createRemote({root, state, log}) {
     }
   }
   const KEYS = {KeyT: "stand", KeyY: "stand61", KeyW: "walk", ArrowUp: "walk", KeyS: "back", ArrowDown: "back", KeyA: "left", ArrowLeft: "left",
-    KeyD: "right", ArrowRight: "right", KeyQ: "kickL", KeyE: "kickR", KeyR: "sit", KeyG: "bend", KeyN: "pickDock", KeyF: "stepFwd",
+    KeyD: "right", ArrowRight: "right", KeyQ: "kickL", KeyE: "kickR", KeyR: "sit", KeyG: "bend", KeyP: "pick",
+    KeyZ: "pickDock", KeyF: "stepFwd", KeyC: "pickRise",   // Dock to ball left N to main's Neck forward
     KeyB: "quack", Space: "stop", KeyX: "off", KeyI: "headUp", KeyK: "headDown", KeyJ: "headLeft", KeyL: "headRight",
-    KeyU: "tiltLeft", KeyO: "tiltRight", KeyH: "headReset"};
+    KeyU: "tiltLeft", KeyO: "tiltRight", KeyN: "neckFwd", KeyM: "neckBack", KeyH: "headReset"};
   window.addEventListener("keydown", e => {
     const id = KEYS[e.code];
     if (!id || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input, textarea, select")) return;
@@ -611,11 +685,13 @@ export function createRemote({root, state, log}) {
   return {
     me,
     showDriver,
-    showPick(p) {
-      pick = p ?? null;
-      if (!pick?.variant) return;
-      last.textContent = `${PICK_NAMES[pick.variant]} (${PICK_STATES[pick.state] ?? pick.state}): ${pick.line ?? ""}`;
-      if (pick.state !== "running") log(`Remote: ${PICK_NAMES[pick.variant]} ${PICK_STATES[pick.state] ?? pick.state}`);
+    showPick,
+    // the bridge's {"altPick": ...} message (robot-live.js): Dock to ball and Pick-rise
+    showAltPick(p) {
+      altPick = p ?? null;
+      if (!altPick?.variant) return;
+      last.textContent = `${ALT_PICK_NAMES[altPick.variant]} (${ALT_PICK_STATES[altPick.state] ?? altPick.state}): ${altPick.line ?? ""}`;
+      if (altPick.state !== "running") log(`Remote: ${ALT_PICK_NAMES[altPick.variant]} ${ALT_PICK_STATES[altPick.state] ?? altPick.state}`);
     },
     // GET /api/a7z/models's answer (robot-live.js polls it): every card's model line and the header
     showModels(info) {
@@ -643,19 +719,24 @@ export function createRemote({root, state, log}) {
         floor: "empty, the duck sat down and turned torque off; shut down and charge"}[pack];
       heatEl.hidden = !gate.blocked && !pack;
       heatEl.textContent = (packText ? packText + ". " : "")
-        + (gate.blocked ? `Overheat guard: ${gate.reasons.join("; ")}. Walking, turning, head moves, Balance stand, kick, sit and bend are paused; `
+        + (gate.blocked ? `Overheat guard: ${gate.reasons.join("; ")}. Walking, turning, head moves, Balance stand, kick, sit, bend and pick are paused; `
         + "Stop, Fixed stand, Torque off and Quack still work." : "");
       modeEl.textContent = !online ? "Brain: A7Z offline" : !brain?.running ? "Brain: not running (a stand button starts walk_wired.py first)"
         : `Brain: ${MODE_NAMES[brain.mode] ?? brain.mode} · torque ${brain.torque ? "on" : "off"}`
           + (batteryText(brain) ? ` · battery ${batteryText(brain)}` : "");
       root.classList.toggle("off", !running);
       showModelHeader();
-      stickEl.classList.toggle("disabled", !online || (gate.blocked && gated("walk")));
+      const pickBusy = picking();
+      if (pickBusy && held.size) walkStop(false);
+      stickEl.classList.toggle("disabled", !online || (gate.blocked && gated("walk")) || pickBusy);
       for (const [id, b] of buttons) {
         const hot = gate.blocked && gated(id);
-        b.disabled = !online || hot;
-        b.title = hot ? `Overheat guard: ${gate.reasons.join("; ")}` : ALL_ACTIONS.find(a => a.id === id).hint;
+        const locked = pickBusy && !PICK_FREE.has(id), idle = id === "pick" && !pickReady();
+        b.disabled = !online || hot || locked || idle;
+        b.title = hot ? `Overheat guard: ${gate.reasons.join("; ")}` : locked ? "Picking… only Stop and Torque off work until it ends"
+          : idle && !pickBusy ? PICK_IDLE_HINT : ALL_ACTIONS.find(a => a.id === id).hint;
       }
+      if (buttons.get("pick")) buttons.get("pick").classList.toggle("held", pickBusy);
       if (!online) walkStop();
     },
   };

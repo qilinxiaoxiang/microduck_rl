@@ -60,7 +60,7 @@ branch and restart the app. If it runs from the `microduck-simulator` checkout i
 
 **First checks, in this order, spotted:**
 
-1. Duck held off the ground, ball in view, press N: the brain log's `dock_cam[4]` (visible) should read 1 most of the
+1. Duck held off the ground, ball in view, press Z (Dock to ball; it was N until the 2026-11-30 merge gave N to Neck forward): the brain log's `dock_cam[4]` (visible) should read 1 most of the
    time while the ball is in the picture (the first test read 0 throughout).
 2. On the floor, ball 25–30 cm straight ahead. Expect find (up to 9 head poses), aim, the dock, then "docked (...)" and
    the duck standing still at the ball in the small step's hold (mode `step`), the head easing back up.

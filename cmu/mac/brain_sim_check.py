@@ -656,7 +656,7 @@ class SeePick:
     def dock_want(self, t):
         """--sp-dock, as dockpick.DockPick on the robot: stand with the head aimed at the ball (dockpick.dock_head) for
         dockpick.DOCK_AIM_S, then {"mode": "dock"} with the picture box until dockpick.DockedJudge says docked, then the
-        kneel (seepick, revision --sp-policy, hold-on phase). None once the kneel runs (want() takes over)."""
+        kneel (seepick, revision --alt-sp-policy, hold-on phase). None once the kneel runs (want() takes over)."""
         if self.a.sp_runtime:
             return self.runtime_want(t)
         if self.spawn is None:
@@ -752,7 +752,7 @@ class SeePick:
             last = self.pix.step(self.k, t, self.d.xpos[self.body], max(self.obj["half"][:2]),
                                  self.d.site_xpos[self.site["lip_up"]])
             self.holding_now = self.holding()
-            return {"mode": "seepick", "object": last, "_holding": self.holding_now, "policy": self.a.sp_policy,
+            return {"mode": "seepick", "object": last, "_holding": self.holding_now, "policy": self.a.alt_sp_policy,
                     "phase": self.a.sp_phase, "rise_old": False}
         if self.switched is None and self.a.sp_gaze > 0 and t < self.a.sp_at:   # the head aimed at the ball first
             if self.spawn is None:
@@ -780,8 +780,8 @@ class SeePick:
             if self.a.sp_aim_yaw:
                 last = dict(last, yaw_off=self.a.sp_offset[1] / 0.060)
             cmd = {"mode": "seepick", "object": last, "_holding": self.holding_now}
-            if self.a.sp_policy is not None or self.a.sp_phase is not None:   # a kneel from the stand (pickrise.py's)
-                cmd.update(policy=self.a.sp_policy, phase=1.0 if self.a.sp_phase is None else self.a.sp_phase,
+            if self.a.alt_sp_policy is not None or self.a.sp_phase is not None:   # a kneel from the stand (pickrise.py's)
+                cmd.update(policy=self.a.alt_sp_policy, phase=1.0 if self.a.sp_phase is None else self.a.sp_phase,
                            rise_old=False)
             return cmd
         vis = self.visible()
@@ -789,6 +789,8 @@ class SeePick:
             self.ev["first_lost_view_t"] = round(t - self.switched, 2)
         last = self.cam.step(self.k, t, vis, self.foot_xy(self.d.xpos[self.body]), self.obj["size"])
         self.holding_now = self.holding()
+        if self.a.sp_policy == "e2e":   # the end-to-end fetch: every delivered sighting reaches the policy (no freeze)
+            return {"mode": "seepick", "policy": "e2e", "object": dict(last), "_holding": self.holding_now}
         return {"mode": "seepick", "object": dict(last), "_holding": self.holding_now}
 
     def active(self, t):
@@ -993,6 +995,8 @@ class SeePick:
                    jaw=dict(kp=self.a.sp_jaw_kp, goal_current_ma=self.a.sp_jaw_current, cap_applied=not self.a.sp_no_cap,
                             beak_priority=bool(self.a.sp_beak_priority), close_on_contact=bool(self.a.sp_close_on_contact),
                             beak_mu=self.a.sp_beak_mu, **self.model_report),
+                   policy=self.a.sp_policy or (walk_brain.PICK_REVISIONS[self.a.alt_sp_policy] if self.a.alt_sp_policy
+                                               else "seepickpix" if self.a.sp_pix else "seepick"),
                    switched_at=self.switched, handback_at=self.done_t,
                    handback_from_switch_s=None if self.done_t is None or self.switched is None else round(self.done_t - self.switched, 2),
                    events=self.ev, jaw_cap=self.cap, at_handback=self.state.get("handback"), dock=self.dock,
@@ -1212,7 +1216,7 @@ def resolve_model(args):
 
 def run(args):
     zero = {k: float(v) for k, v in args.zero}
-    c0 = cfg(0.0 if args.model == "stock" else 0.09, model=args.model, kp=200, voltage=args.volt)
+    c0 = cfg(0.09, model=args.model, kp=200, voltage=args.volt)
     # sliding friction of the floor and of every geom on both foot bodies: all geoms share priority 0, so MuJoCo takes
     # the larger of the two and the foot-floor contact gets exactly this value (1.0 is the model's own)
     c0["friction"] = args.floor_mu
@@ -1397,14 +1401,15 @@ def run(args):
         # walk_wired.SP_DONE_PHASE, then walk mode at zero command (stand61) for --sp-after s
         sp = SeePick(m, d, args, sp_obj, sp_rng, sp_model)
         args.vx = 0.0
-        T = max(T, args.sp_at + walk_brain.SP_PERIOD * SP_DONE_PHASE / (1.0 - args.drop) + 0.3 + args.sp_after)
+        period = walk_brain.E2E_PERIOD if args.sp_policy == "e2e" else walk_brain.SP_PERIOD
+        T = max(T, args.sp_at + period * SP_DONE_PHASE / (1.0 - args.drop) + 0.3 + args.sp_after)
         if args.sp_dock is not None:   # the dock (at most DOCK_MAX_S), the kneel to its hold phase, then --sp-after held
             T = max(T, args.sp_at + dockpick.DOCK_MAX_S + walk_brain.SP_PERIOD * args.sp_phase / (1.0 - args.drop) + 0.5
                     + args.sp_after)
         T += args.sp_dock_settle
         if args.sp_runtime:   # find and aim come first; no kneel (dock_only)
             T = max(T, args.sp_at + dockpick.DOCK_MAX_S + args.sp_runtime_extra + args.sp_after)
-    sp_trace = SpTrace(brain, args.sp_trace, walk_brain.PICK_REVISIONS[args.sp_policy] if args.sp_policy else "seepickpix" if args.sp_pix else "seepick") if args.sp_trace and sp is not None else None
+    sp_trace = SpTrace(brain, args.sp_trace, walk_brain.PICK_REVISIONS[args.alt_sp_policy] if args.alt_sp_policy else "seepickpix" if args.sp_pix else "seepick") if args.sp_trace and sp is not None else None
     mouth = m.site("mouth_tip").id
     feet = [m.geom(g).id for g in ("left_foot_collision", "right_foot_collision")]
     gp = dict(mouth_min_z=None, mouth_at_min=None, pose_at_min=None, tilt_at_min=None, max_tilt=0.0, phase_at_min=None)
@@ -1907,7 +1912,7 @@ def run(args):
                 seepick=None if sp is None else dict(sp.summary(brain), post_handback=sp_post(sp, window, stable_after, args), guard=dict(
                     wired=bool(args.wired_guards), stop_at=guard["stop"], why=guard["why"], clipped_ticks=guard["clipped"],
                     hard_max_action=args.hard_max_action,
-                    max_tilt_deg=MAX_TILT_KNEEL_DEG if args.sp_policy == "dk" else MAX_TILT_GP_DEG)),
+                    max_tilt_deg=MAX_TILT_KNEEL_DEG if args.alt_sp_policy == "dk" else MAX_TILT_GP_DEG)),
                 groundpick=None if gp_at is None else dict(gp, at=gp_at, phase=args.gp_phase, hold_s=args.gp_hold_s,
                                                            done_at=round(gp_done_at, 2)),
                 head=None if not (args.head_yaw or args.head_pitch is not None or args.neck_pitch is not None) else dict(head_yaw=args.head_yaw, head_pitch=args.head_pitch, neck_pitch=args.neck_pitch,
@@ -2073,9 +2078,8 @@ def main():
                          "model config's current_limit (1.47 A today). The robot's factory XL330 limit is 1.75 A "
                          "(CURRENT-STATE.json leg_torque_limit). The row then reports the walk-window share of steps "
                          "where the current limiter binds, per leg group (clamp_share)")
-    ap.add_argument("--model", choices=("v19", "asbuilt", "stock"), default="v19",
-                    help="mass model: v19 (default; the CMU robot as built 2026-10-14), asbuilt (2026-10-15, D-007 bench backpack) or "
-                         "stock (Pollen's official MJCF with no CMU mass manifest and no battery removal: the body upstream trains on)")
+    ap.add_argument("--model", choices=("v19", "asbuilt"), default="v19",
+                    help="mass model: v19 (default) or asbuilt (2026-10-15, D-007 bench backpack)")
     ap.add_argument("--manifest", default=None,
                     help="signed-part mass manifest instead of the model's own; 'current' = microduck_rl/cmu/model/current.json, "
                          "the robot as it is now (any other model needs --historical-model)")
@@ -2228,7 +2232,7 @@ def main():
                     help="m; object offset from the trained landing spot SP_LANDING_XY in the foot frame")
     sp.add_argument("--sp-dock", type=float, nargs=2, default=None, metavar=("R", "BEARING_DEG"),
                     help="dock first (dockpick.py): the ball R m from the root at BEARING_DEG; aim, dock mode until docked, "
-                         "then the kneel (--sp-policy, --sp-phase); implies --sp-pix")
+                         "then the kneel (--alt-sp-policy, --sp-phase); implies --sp-pix")
     sp.add_argument("--sp-gaze", type=float, default=0.0, metavar="S",
                     help="s before --sp-at: stand with the head aimed at the ball (dockpick.dock_head) as pickrise.py does")
     sp.add_argument("--sp-pix-nominal", action="store_true",
@@ -2249,7 +2253,9 @@ def main():
     sp.add_argument("--sp-runtime-extra", type=float, default=16.0, help="s simulated beyond DOCK_MAX_S for find and aim")
     sp.add_argument("--sp-dock-settle", type=float, default=0.0, metavar="S",
                     help="with --sp-dock: stand at zero command S s between the docked verdict and the kneel")
-    sp.add_argument("--sp-policy", default=None, help="pick revision (walk_brain.PICK_REVISIONS); --sp-dock default dk")
+    sp.add_argument("--alt-sp-policy", default=None,
+                    help="pick-and-rise: pick revision (walk_brain.PICK_REVISIONS, e.g. dk); --sp-dock default dk. Was --sp-policy "
+                         "on the pick-and-rise branch; main's --sp-policy (e2e) kept that name")
     sp.add_argument("--sp-phase", type=float, default=None, help="pick phase target; --sp-dock default seepick.HOLD_PHASE (hold-on)")
     sp.add_argument("--sp-shape", choices=("ball", "box", "cylinder"), default="ball")
     sp.add_argument("--sp-half", type=float, nargs=3, default=None, metavar=("HX", "HY", "HZ"), help="m; exact half extents (overrides the draw)")
@@ -2285,6 +2291,10 @@ def main():
                     help="MuJoCo impratio (the as-built MJCF compiles 1; the training env runs 10, its sticky friction: "
                          "microduck_ground_grasp_env_cfg, a pinched block creeps out of the wedge at pyramidal / 1)")
     sp.add_argument("--sp-pix", action="store_true", help="T2: the object as the tracker's picture box (seepickpix61.onnx in --models)")
+    sp.add_argument("--sp-policy", choices=("e2e",), default=None,
+                    help="e2e: the end-to-end fetch (e2e61.onnx in --models, 15 outputs, jaw from output 14; walk_brain "
+                         "E2E_* note): the command names it, every sighting reaches it, the hand-back at 8 s; place the "
+                         "ball with --sp-offset from SP_LANDING_XY (e.g. 0.10 0 = 18.7 cm ahead)")
     sp.add_argument("--sp-bit-off", type=float, default=None, help="phase from which the policy reads holding 0 (trial)")
     sp.add_argument("--sp-aim-yaw", action="store_true", help="T2: send yaw_off = dy / 0.060 rad, as seepick.py does")
     sp.add_argument("--sp-rise-old", type=float, default=None, help="phase from which seepick61 finishes T2's rise once holding (default walk_brain.SP_RISE_OLD_PHASE; 2 = never)")
@@ -2295,10 +2305,10 @@ def main():
     if args.sp_dock is not None:
         import seepick
         args.sp_pix = True
-        args.sp_policy = args.sp_policy or dockpick.POLICY
+        args.alt_sp_policy = args.alt_sp_policy or dockpick.POLICY
         args.sp_phase = seepick.HOLD_PHASE if args.sp_phase is None else args.sp_phase
-    elif (args.sp_policy is not None or args.sp_phase is not None) and not args.sp_pix:
-        ap.error("--sp-policy and --sp-phase go with --sp-dock or --sp-pix")
+    elif (args.alt_sp_policy is not None or args.sp_phase is not None) and not args.sp_pix:
+        ap.error("--alt-sp-policy and --sp-phase go with --sp-dock or --sp-pix")
     if args.sp_runtime and args.sp_dock is None:
         ap.error("--sp-runtime goes with --sp-dock")
     for kv in args.sp_runtime_set:

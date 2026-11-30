@@ -37,6 +37,7 @@ def state_world(drop=()):
     vel = {i: 5 - 2 * i for i in w.regs}
     pos = {i: 1500 + 37 * i for i in w.regs}
     for i in w.regs:
+        struct.pack_into("<h", w.regs[i], 124, (-1) ** (i + 1) * (20 * i + 7))  # Present PWM: ID1 +27, ID2 -47, ...
         struct.pack_into("<h", w.regs[i], 126, cur[i])
         struct.pack_into("<i", w.regs[i], 128, vel[i])
         struct.pack_into("<i", w.regs[i], 132, pos[i])
@@ -154,13 +155,14 @@ class CurrentInTheStateRead(WiredRun):
         w, cur, vel, pos = state_world()
         calls = []
         self.run_loop(w, {"mode": "monitor"}, end=1.0, link=recording_link(calls))
-        state = [c for c in calls if c[0] == ww.ADDR_CUR]
+        state = [c for c in calls if c[0] == ww.ADDR_STATE]
         self.assertGreater(len(state), 40)
-        self.assertEqual({(size, ids) for addr, size, ids in state}, {(10, tuple(IDS + [ww.JAW_ID]))})
+        self.assertEqual({(size, ids) for addr, size, ids in state}, {(12, tuple(IDS + [ww.JAW_ID]))})
         self.assertNotIn(ww.ADDR_VEL, {addr for addr, size, ids in calls})  # no second read for the old block
         self.assertTrue(self.log_lines)
         for ln in self.log_lines:
             self.assertEqual(ln["cur_ma"], [cur[i] for i in IDS])  # signed mA, ID order like pos_tick
+            self.assertEqual(ln["pwm"], [(-1) ** (i + 1) * (20 * i + 7) for i in IDS])  # Present PWM units
             self.assertEqual(ln["vel_tick"], [vel[i] for i in IDS])
             self.assertEqual(ln["pos_tick"], [pos[i] for i in IDS])
             self.assertEqual((ln["jaw_cur_ma"], ln["jaw_tick"]), (cur[ww.JAW_ID], pos[ww.JAW_ID]))

@@ -138,6 +138,8 @@ def plan(x, y, bursts, level=0, aims=0):
 
 
 class StepLook(sp.SeePick):
+    alt_flow = True   # pick-and-rise: seepick's ALT_* variables (ALT_PIX_SEEN_S, ALT_RESEED_PHASES)
+
     def __init__(self, kin, latest_frame, state, state_at, send, detect, arm, single=None, dry=False, now=None,
                  log=print):
         kw = {} if now is None else {"now": now}
@@ -282,7 +284,7 @@ def main():
     import ball_detect
     from duck_kin import DuckKin
 
-    lo, hi = sp.COLORS["orange"]
+    lo, hi = sp.ALT_COLORS["orange"]   # the orange pick-and-rise ran with (main moved COLORS 2026-11-28)
     detect = ball_detect.BallDetect(lo, hi, ap.MIN_AREA,
                                     learned=functools.partial(ball_detect.learned_target.detect, threads=2))
     send, cam = ap.send_file(a.cmd), ap.ShmCamera()

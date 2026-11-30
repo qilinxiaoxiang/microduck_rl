@@ -58,7 +58,7 @@ def main():
     cfg = json.load(open(args.config)) if args.config else {}
     cfg.setdefault("voltage", 5.0)
     cfg.setdefault("kp", 400)
-    cfg.setdefault("current_limit", 1.47)
+    cfg.setdefault("current_limit", 1.75)  # robot's measured ceiling, CURRENT-STATE.json fact leg_torque_limit
     m, d, c, names, bam = evaluate.load(cfg)
     ji = np.array([m.actuator(n).trnid[0] for n in names])
     qa, va = m.jnt_qposadr[ji], m.jnt_dofadr[ji]

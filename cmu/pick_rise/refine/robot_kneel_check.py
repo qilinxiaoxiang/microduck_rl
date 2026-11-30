@@ -47,7 +47,7 @@ def models_dir(kneel, tmp, walk=WALK):
 def one(models, seed, dx, dy, a):
     cmd = [sys.executable, "brain_sim_check.py", "--model", "asbuilt", "--manifest", "current", "--volt", "7.0",
            "--drop", "0.04", "--wired-guards", "--imu-pitch", "4", "--servo-noise", str(a.servo_noise),
-           "--models", str(models), "--stand-s", str(a.stand_s), "--sp-at", str(SP_AT), "--sp-gaze", str(a.gaze_s), "--sp-pix", "--sp-policy", "dk",
+           "--models", str(models), "--stand-s", str(a.stand_s), "--sp-at", str(SP_AT), "--sp-gaze", str(a.gaze_s), "--sp-pix", "--alt-sp-policy", "dk",
            "--sp-phase", "0.89", "--sp-rise-old", "2", "--sp-offset", f"{dx:.4f}", f"{dy:.4f}",
            "--sp-after", str(a.hold_s), "--sp-cone", "elliptic", "--sp-impratio", "10", "--seed", str(seed)]
     p = subprocess.run(cmd, cwd=MAC, capture_output=True, text=True, timeout=900)

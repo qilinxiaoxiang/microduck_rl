@@ -1,9 +1,10 @@
 # Pick-rise demo on the robot: walk to the ball, kneel, pick it up, hold it (set up 2026-11-27)
 
-**Status (2026-11-29): unlocked in sim.** The kneel in `cmu/step/arms.json` is now rj_s4_4496, retrained with the
-robot's jaw; its gate passes (robot_kneel_check 0.75 held, 0 falls, ball at `pickrise.KNEEL_X` 7.85 cm). Michael waived
-rcn030_w918 and rcs_l30_w918. The robot runs are set up in `EXPERIMENTS-20261128.md` (X1 walk, X2 kneel, X3 this demo).
-The history below (fa_s4, 9.45 cm, "Why it is locked") is kept as it was.
+**Status (2026-11-29): unlocked in sim, not yet run on the robot.** The kneel in `cmu/step/arms.json` is rj_s4_4496,
+retrained with the robot's jaw; its gate passes (robot_kneel_check 0.75 held, 0 falls, ball at `pickrise.KNEEL_X`
+7.85 cm). Michael waived rcn030_w918 and rcs_l30_w918. The robot runs are set up in `EXPERIMENTS-20261128.md` (X1 walk,
+X2 kneel, X3 this demo); the blocks below follow that order. "History: why it was locked" keeps the fa_s4 / 9.45 cm
+record as it was.
 Agents: do not edit `waived_by`, and do not install or arm anything on the robot.
 
 ## What the demo is
@@ -12,9 +13,9 @@ One run, started from Balance stand with the orange ball 30-45 cm in front of th
 
 | stage | what runs | code |
 |---|---|---|
-| walk | step-look-step on rcn030_w918: burst, stop, look, until the ball is 18 cm ahead (+-2.5) | `steplook.py`, unchanged |
-| last cm | the seeing pick's own approach, as T2 ran it on the robot (2026-10/11): the head aims at the ball (only on a still body), short creeps and turns until the ball is inside the kneel's window (7.85 cm ahead +-0.85, +-1.5 sideways; 9.45 +-1.2 until 2026-11-29) | `seepick.py`, window moved to the kneel's |
-| kneel | `{"mode": "seepick", "policy": "dk", "phase": 0.89, "rise_old": false}`: the new kneel (fa_s4 @ 5796, `seepickpix_dk61.onnx`) bends, bites, rises, and holds at phase 0.89 | walk_brain / walk_wired, unchanged |
+| walk | step-look-step on rcn030_w918 (or rcs_l30_w918 if X1 picks it): burst, stop, look, until the ball is 18 cm ahead (+-2.5) | `steplook.py`, unchanged |
+| last cm | the seeing pick's own approach, as T2 ran it on the robot (2026-10/11): the head aims at the ball (only on a still body), short creeps and turns until the ball is inside the kneel's window (`KNEEL_X` 7.85 cm ahead +-0.85, +-1.5 sideways) | `seepick.py`, window moved to the kneel's |
+| kneel | `{"mode": "seepick", "policy": "dk", "phase": 0.89, "rise_old": false}`: the kneel (rj_s4 @ 4496, `kneel_rj_s4_4496.onnx`, loaded in the `seepickpix_dk61.onnx` slot) bends, bites, rises, and holds at phase 0.89 | walk_brain / walk_wired, unchanged |
 | hold | 5 s holding, then monitor (holds the pose, torque on), never stand61 | `seepick.py` hold-on |
 
 One kneel per run, no retry. Everything goes into `~/dock-stage`, as with step-look. The live `~/rt` code is never written.
@@ -22,9 +23,12 @@ One kneel per run, no retry. Everything goes into `~/dock-stage`, as with step-l
 The sim's fine step (the nudge) is left out on purpose: it steers by leg odometry, which ran away on carpet and made it
 fall on 2026-11-21. Its sim gain on the kneel is small next to that risk.
 
-## Why it is locked
+## History: why it was locked (until 2026-11-29)
 
-In the training sim, the new kneel (fa_s4 @ 5796, updated 2026-11-28) holds the ball in 72 % of the runs that reach it
+Resolved by the jaw retrain (rj_s4 @ 4496) and the window moved to 7.85 cm: `EXPERIMENTS-20261128.md`, Results.
+Kept as written:
+
+In the training sim, the kneel of the time (fa_s4 @ 5796, updated 2026-11-28) holds the ball in 72 % of the runs that reach it
 (e2e RC: 0.55 of all runs, kneel falls 0.15 %). Through the robot's
 own code in sim, it holds none:
 
@@ -35,7 +39,7 @@ own code in sim, it holds none:
 
 | kneel | held, of 40 | fell | of the falls, walk_wired's 55 deg tilt guard |
 |---|---|---|---|
-| fa_s4 @ 5796 (new, 2026-11-28) | 0 | 14 | 8, plus 3 at the 30 deg guard |
+| fa_s4 @ 5796 (2026-11-28) | 0 | 14 | 8, plus 3 at the 30 deg guard |
 | fa_s3 @ 2797 | 0 | 14 | 11 |
 | resc_c30t45_rcn @ 749 (current best before) | 0 | 12 | 10 |
 
@@ -71,10 +75,11 @@ Someone spots the duck on every run. Every run starts from Balance stand, never 
   the first time this aim runs on the 918 g body.
 - **Then:** creeps bring the ball into the window, and the run ends with "dry run: would pick at dx .. dy .. cm".
 - **Measure:** where the ball sits with a ruler: centre of the ball to the line between the toes. The kneel wants
-  7.85 cm (9.5 until 2026-11-29: the retrained kneel holds best nearer, EXPERIMENTS-20261128.md).
+  7.85 cm (window 7.0-8.7). No sim checks that the creeps stop the ball there; this block is that check.
 - **Stop if:** the body rocks when the head goes down. That aim tipped the duck once, on 2026-11-06, after a turn.
 
-**P2 kneel alone** (locked; 5 runs): ball placed by hand 7.85 cm in front of the toe line, centred.
+**P2 kneel alone** (= X2's K1; 5 runs, after X2's K0 jaw bench check): ball placed by hand 7.85 cm in front of the
+toe line, centred.
 
     cmu/step/step.sh kneel
 
@@ -82,9 +87,14 @@ Someone spots the duck on every run. Every run starts from Balance stand, never 
 - **Ending a run:** press **Space** in the app, which holds the pose. Do not press Balance stand while the duck is
   bent over.
 
-**P3 the demo** (locked; 5 runs): ball 30-45 cm straight ahead.
+**P3 the demo** (= X3; 5 runs, only after X1 and X2 passed on the robot): ball 30-45 cm straight ahead.
 
     cmu/step/step.sh pick
+
+Or from the robot remote: **Pick-rise (Michael)**, key C (since the 2026-11-30 merge of main; Shawn's method is the
+button beside it, **Pick ball (Shawn)**, key P). It runs the same `pickrise.py` from `~/dock-stage` with the same 1 GB
+free-disk check, and Stop ends it the way `step.sh stop` does. Run `step.sh install`, `arm` and `pick-check` first, as
+above: the button does not install or arm anything.
 
 **Afterwards:**
 

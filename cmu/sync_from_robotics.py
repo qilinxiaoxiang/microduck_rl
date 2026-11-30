@@ -49,6 +49,8 @@ add(MAC, "mac", [
     "u20cam_intrinsics.json", "u20cam_mount.json",  # duck_kin.py loads both (head camera lens and mount)
     "seepick.py", "test_seepick.py",  # find, walk, learned pick, retry (steps 1-4; robot runs 2026-11-06)
     "ball_detect.py", "learned_target.py",  # seepick's ball detector (colour + learned YOLO, 2026-11-12)
+    "ball_fusion.py", "duck_posture.py", "pick_lease.py", "fetch_home.py", "caller_faces.py", "e2e_exam.py", "facefind.py", "home_vision.py", "namecall_look.py", "personfind.py", "namecall.py", "ownkws.py", "life_log.py",  # fetch: position fusion, posture, lease, go home (2026-11-30)
+    "FIELD-CALIBRATION.md", "BRAIN-PRIORITY.md",  # fetch test: what to re-measure on a new floor; brain core pinning (2026-11-30)
     "shoot.py", "shoot.sh", "SHOOT.md", "dance.json", "sitlook.json", "test_shoot_sitfind.py",  # the five filmed homepage takes (2026-10-24)
 ])
 add(f"{MAC}/jitter-20261018", "mac/jitter-20261018", ["jitter_sim.py", "compare.py", "osc_metrics.py", "band.py", "summ.sh"])
@@ -86,6 +88,9 @@ add(f"{WHOLE}/runtime-overlay/models", "whole/runtime-overlay/models", ["walk61.
     "sitstand61.onnx", "kick_left61.onnx", "kick_right61.onnx"])  # the remote-control policies (Pollen's, source-lock.json)
 add(f"{WHOLE}/runtime-overlay/models", "whole/runtime-overlay/models", ["seepick61.onnx"])  # our see-and-pick policy (walk_brain seepick mode, 2026-10-27)
 add(f"{WHOLE}/runtime-overlay/models-ft3-it999", "whole/runtime-overlay/models-ft3-it999", [])
+add("extensions/battery-walk-20261122/fast-20261128/sets/bw-tb2a1-s3fwd/models", "whole/sets/bw-tb2a1-s3fwd/models",
+    ["MANIFEST.json", "brain-args", "walk61.onnx", "stand61.onnx", "walkfwd61.onnx", "seepick61.onnx", "groundpick61.onnx",
+     "sitstand61.onnx", "kick_left61.onnx", "kick_right61.onnx"])  # fetch set on the robot 2026-11-30: S3 forward, TB2 turn/back, Q pickup
 add(f"{WHOLE}/electrical", "whole/electrical", ["existing-model-mass-audit.json"])
 add("build-pack-20260913/procurement/feet-sole-20261018", "model/sole", ["README.md", "sole_thickness_sim.py", "sole_template.py"])
 add("build-pack-20260913/procurement/feet-sole-20261018/sweep", "model/sole/sweep", ["summary.json"])

@@ -479,8 +479,7 @@ class WiredBattery(unittest.TestCase):
         w = World(shutdown=53, volts_dv=68)
         text, marker, wants, reads, last_log = self.run_wired(w, lambda t: 64, {"mode": "stand"}, end=6.0,
                                                               supply="bench")
-        # no battery-guard voltage read (all 14 servos); only the one-servo round-robin rail record per tick that
-        # the brownout logging added on 2026-10-20 (walk_wired.py servo_v)
+        # No battery-guard voltage read (all 14 servos). Only the optional one-servo rail diagnostic.
         volt_reads = [ids for addr, ids in w.read_ids if addr == ww.ADDR_PRESENT_VOLTAGE]
         self.assertTrue(volt_reads)
         self.assertTrue(all(len(ids) == 1 for ids in volt_reads))
@@ -517,7 +516,7 @@ class WiredBattery(unittest.TestCase):
 class LinkAlert(unittest.TestCase):
     """The real Link.sync_read parser: Alert passes, an instruction error does not."""
 
-    def link_answering(self, world, alert_ok=True):
+    def link_answering(self, world, alert_ok=True, late_ids=()):
         link = ww.Link.__new__(ww.Link)
         link.status = collections.deque()
         link.alert_ok = alert_ok
@@ -526,7 +525,7 @@ class LinkAlert(unittest.TestCase):
         class Ser:
             def write(self, pkt):
                 addr, size = struct.unpack_from("<HH", pkt, 8)
-                for i in pkt[12:-2]:
+                for i in (*late_ids, *pkt[12:-2]):
                     err = world.err(i) | (0x07 if world.regs[i][64] == 9 else 0)
                     body = b"\xff\xff\xfd\x00" + bytes([i]) + struct.pack("<H", size + 4) + bytes([0x55, err]) + \
                         bytes(world.regs[i][addr:addr + size])
@@ -550,6 +549,11 @@ class LinkAlert(unittest.TestCase):
         w.regs[3][64] = 9  # marker for the fake: answer this ID with an access error
         got = self.link_answering(w).sync_read(ww.ADDR_PRESENT_VOLTAGE, 2, IDS, timeout=0.01)
         self.assertEqual(sorted(got), [i for i in IDS if i != 3])
+
+    def test_same_size_reply_for_other_id_does_not_complete_a_read(self):
+        world = World(shutdown=52, hw_err=0x01, volts_dv=82)
+        link = self.link_answering(world, late_ids=(2,))
+        self.assertEqual(link.sync_read(ww.ADDR_PRESENT_VOLTAGE, 2, [1]), {1: b"\x52\x00"})
 
 
 if __name__ == "__main__":

@@ -112,7 +112,8 @@ WORKERS = {"finetune": (WORKER, PRESETS), "grasp": (GRASP_WORKER, GRASP_PRESETS)
 PRESET_WORKER = {"scratch": REPO / "cmu/finetune/kaggle/scratch_worker.py",
                  "skill": REPO / "cmu/finetune/kaggle/skill_worker.py"}
 # modules whose add_*_arguments(parser) the preset's worker calls: their flags are the worker's flags too
-PRESET_FLAG_MODULES = {"scratch": [REPO / "src/mjlab_microduck/tasks/cmu_press_commands.py"]}
+PRESET_FLAG_MODULES = {"scratch": [REPO / "src/mjlab_microduck/tasks/cmu_press_commands.py",
+                                   REPO / "src/mjlab_microduck/tasks/cmu_small_step.py"]}
 SKILL_DEFAULT_WALKER = REPO / "cmu/whole/runtime-overlay/models-bw-s2c/bw-s2c-b2.onnx"  # bend4 hand-back walker
 OUT = HERE / "out"
 

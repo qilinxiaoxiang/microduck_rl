@@ -1,0 +1,436 @@
+{
+ "name": "bw-tb2a1-s3fwd",
+ "source": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/fast-20261128/screen/bw-tb2-a1-7499/models/walk61.onnx",
+ "candidates": {
+  "walk61": {
+   "file": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/fast-20261128/screen/bw-tb2-a1-7499/models/walk61.onnx",
+   "sha256": "6a4f582d2bd9964c0c0f58e529732d67b1392f45422fa052a47e25fdab28e389"
+  },
+  "stand61": {
+   "file": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/fast-20261128/screen/bw-tb2-a1-7499/models/walk61.onnx",
+   "sha256": "6a4f582d2bd9964c0c0f58e529732d67b1392f45422fa052a47e25fdab28e389"
+  },
+  "walkfwd61": {
+   "file": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/robot-day-20261124/onnx/s3-wh-2_model_5999.onnx",
+   "sha256": "fae3bfae017a852f052b238ca8a637028f45a3df9c6dddaebb1f0537218e42ed"
+  }
+ },
+ "built": "2026-11-30T06:56:54",
+ "by": "xiangzheng",
+ "gate": {
+  "current": "not run: stage screen only, the robot decides"
+ },
+ "gate_passed": false,
+ "walking_gate": {
+  "source": "not run",
+  "passed": false
+ },
+ "worse": {},
+ "historical_extras": {},
+ "skill_gate": {},
+ "ungated_slots": [
+  "walk61",
+  "stand61",
+  "walkfwd61"
+ ],
+ "brain_args": [
+  "--hard-max-action-sit",
+  "4.5",
+  "--max-tilt-sit",
+  "45"
+ ],
+ "gate_model": {
+  "variant": "battery-v2m5-w918-20261123",
+  "mass_manifest_sha256": "be3d2984a64972c21c6919fee8b548da2a3dade7574f0bb5c64a363405b73d0a"
+ },
+ "slots": [
+  "walk61",
+  "stand61"
+ ],
+ "base_set": {
+  "name": "bw-q-lean-imu",
+  "manifest_sha256": "71977ee32993f2d6bc359b7dbfcafdc697cabe64e17fb50f60e5b9467739c1b6",
+  "deployed_per_current_state": "2026-11-30T00:11:48-05:00",
+  "gate": {
+   "current": "verdict: candidate matches or beats the reference on every real case"
+  },
+  "gate_passed": true,
+  "gate_model": {
+   "variant": "battery-v2m5-w918-20261123",
+   "mass_manifest_sha256": "be3d2984a64972c21c6919fee8b548da2a3dade7574f0bb5c64a363405b73d0a"
+  },
+  "skill_gate": {
+   "seepick61": {
+    "skill": "pick",
+    "passed": true,
+    "fails": [],
+    "rule": "not worse than the file it replaces on the same seeds; this is not a safety pass",
+    "summary": "candidate completed 21/24 (held 8, falls 3) vs replaced file 4/24 (held 0, falls 20)",
+    "completes": [
+     "nominal/s0",
+     "nominal/s1",
+     "nominal/s3",
+     "nominal/s4",
+     "nominal/s5",
+     "nominal/s6",
+     "nominal/s7",
+     "volt82/s0",
+     "volt82/s2",
+     "volt82/s3",
+     "volt82/s4",
+     "volt82/s5",
+     "volt82/s6",
+     "volt82/s7",
+     "floor06/s0",
+     "floor06/s1",
+     "floor06/s3",
+     "floor06/s4",
+     "floor06/s5",
+     "floor06/s6",
+     "floor06/s7"
+    ],
+    "total": {
+     "candidate": {
+      "episodes": 24,
+      "completed": 21,
+      "held": 8,
+      "falls": 3,
+      "falls_by_dir": {
+       "left": 1,
+       "backward": 2
+      },
+      "brain_stops": 3,
+      "largest_action": 3.99,
+      "peak_tilt": 83.44107472398021,
+      "seeds": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7
+      ]
+     },
+     "replaced": {
+      "episodes": 24,
+      "completed": 4,
+      "held": 0,
+      "falls": 20,
+      "falls_by_dir": {
+       "right": 20
+      },
+      "brain_stops": 20,
+      "largest_action": 2.62,
+      "peak_tilt": 91.19311880424367,
+      "seeds": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7
+      ]
+     }
+    },
+    "conditions": {
+     "nominal": {
+      "candidate": {
+       "episodes": 8,
+       "completed": 7,
+       "held": 5,
+       "falls": 1,
+       "falls_by_dir": {
+        "left": 1
+       },
+       "brain_stops": 1,
+       "largest_action": 3.01,
+       "peak_tilt": 83.44107472398021,
+       "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+       ]
+      },
+      "replaced": {
+       "episodes": 8,
+       "completed": 1,
+       "held": 0,
+       "falls": 7,
+       "falls_by_dir": {
+        "right": 7
+       },
+       "brain_stops": 7,
+       "largest_action": 2.61,
+       "peak_tilt": 87.43413527669857,
+       "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+       ]
+      }
+     },
+     "volt82": {
+      "candidate": {
+       "episodes": 8,
+       "completed": 7,
+       "held": 1,
+       "falls": 1,
+       "falls_by_dir": {
+        "backward": 1
+       },
+       "brain_stops": 1,
+       "largest_action": 3.99,
+       "peak_tilt": 52.67504887250411,
+       "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+       ]
+      },
+      "replaced": {
+       "episodes": 8,
+       "completed": 1,
+       "held": 0,
+       "falls": 7,
+       "falls_by_dir": {
+        "right": 7
+       },
+       "brain_stops": 7,
+       "largest_action": 2.4,
+       "peak_tilt": 85.88268554540123,
+       "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+       ]
+      }
+     },
+     "floor06": {
+      "candidate": {
+       "episodes": 8,
+       "completed": 7,
+       "held": 2,
+       "falls": 1,
+       "falls_by_dir": {
+        "backward": 1
+       },
+       "brain_stops": 1,
+       "largest_action": 2.55,
+       "peak_tilt": 71.23563863537535,
+       "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+       ]
+      },
+      "replaced": {
+       "episodes": 8,
+       "completed": 2,
+       "held": 0,
+       "falls": 6,
+       "falls_by_dir": {
+        "right": 6
+       },
+       "brain_stops": 6,
+       "largest_action": 2.62,
+       "peak_tilt": 91.19311880424367,
+       "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+       ]
+      }
+     }
+    },
+    "seeds": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "replaced_file": "/Users/shawnxiang/code/bw-gate-mirror/microduck_rl/cmu/deploy/runs/bw-q-lean-imu/models-replaced-seepick61/seepick61.onnx",
+    "largest_action": 3.99,
+    "peak_tilt": 83.44107472398021,
+    "brain_args": [
+     "--hard-max-action-sit",
+     "4.5",
+     "--max-tilt-sit",
+     "45"
+    ],
+    "base_flags": [
+     "--model",
+     "asbuilt",
+     "--manifest",
+     "current",
+     "--wired-guards",
+     "--volt",
+     "7.2",
+     "--current-limit",
+     "1.75",
+     "--imu-pitch",
+     "4"
+    ],
+    "trial_flags": [
+     "--stand-s",
+     "0",
+     "--walk-at",
+     "1",
+     "--walk-s",
+     "0",
+     "--wired-guards",
+     "--sp-at",
+     "3.0",
+     "--sp-cone",
+     "elliptic",
+     "--sp-impratio",
+     "10",
+     "--sp-shape",
+     "ball",
+     "--sp-size",
+     "0.012",
+     "--sp-after",
+     "5.0",
+     "--sp-offset",
+     "0",
+     "0"
+    ]
+   }
+  },
+  "brain_args": [
+   "--hard-max-action-sit",
+   "4.5",
+   "--max-tilt-sit",
+   "45"
+  ],
+  "slots": [
+   "seepick61"
+  ],
+  "built": "2026-11-28T14:55:56"
+ },
+ "file_origin": {
+  "brain-args": "base set bw-q-lean-imu",
+  "groundpick61.onnx": "base set bw-q-lean-imu",
+  "kick_left61.onnx": "base set bw-q-lean-imu",
+  "kick_right61.onnx": "base set bw-q-lean-imu",
+  "seepick61.onnx": "base set bw-q-lean-imu",
+  "sitstand61.onnx": "base set bw-q-lean-imu",
+  "stand61.onnx": "candidate /Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/fast-20261128/screen/bw-tb2-a1-7499/models/walk61.onnx",
+  "walk61.onnx": "candidate /Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/fast-20261128/screen/bw-tb2-a1-7499/models/walk61.onnx"
+ },
+ "files": {
+  "brain-args": "e9bdc4f6d4743ea870c989d09ab1d1c5d2ed050801d7d0618ffec069e5698db1",
+  "groundpick61.onnx": "cdbc9552d80236fb144e29e8d73c857c7fb4fd60750e38bedd57ac6736e11f98",
+  "kick_left61.onnx": "d6928284dccd3dd61e08bf2f760effa74309fbefd97b2b31afb2a60f526d196a",
+  "kick_right61.onnx": "147a32c388c6b19111b3ac3b550a9a6dc8b8bf267118af4d8c3712522eedb5af",
+  "seepick61.onnx": "3eb59064d044d5faad14051f04e7002dd1ae6e9d7cb4abe3875b42c04dff9346",
+  "sitstand61.onnx": "27c2393083734ea851a3543a49810d01f754dcba90b58735b7275af88ece0a7c",
+  "stand61.onnx": "6a4f582d2bd9964c0c0f58e529732d67b1392f45422fa052a47e25fdab28e389",
+  "walk61.onnx": "6a4f582d2bd9964c0c0f58e529732d67b1392f45422fa052a47e25fdab28e389",
+  "walkfwd61.onnx": "fae3bfae017a852f052b238ca8a637028f45a3df9c6dddaebb1f0537218e42ed"
+ },
+ "screen": {
+  "stage": "N2",
+  "verdict": "NO_SIM",
+  "reason": "simulator reading not run: TB2: robot exam decides (TB-ROBOT-EXAM.md), no sim screen",
+  "sim_flag": null,
+  "order_key": null,
+  "stopped_in_job": null,
+  "checkpoint": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/flight-20261110/train/aws/out/bw-tb2-a1/out/runs/bw-tb2-a1/model_7499.pt",
+  "checkpoint_sha256": "f9d12cd31507e117d3807e291e42d5fe2a08a5f5bbf6bab6b710f550056c9286",
+  "task": "Mjlab-Velocity-Flat-MicroDuck",
+  "onnx_check": {
+   "file": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/fast-20261128/screen/bw-tb2-a1-7499/models/walk61.onnx",
+   "contract": true,
+   "ref": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/flight-20261110/train/aws/out/bw-tb2-a1/out/runs/bw-tb2-a1/model_7499.onnx",
+   "ref_max_abs_diff": 0.0,
+   "kind": "plain actor",
+   "ok": true,
+   "problems": []
+  },
+  "cond": "--volt 7.2 --drop 0.036"
+ },
+ "robot_exam": {
+  "stage": "TB2",
+  "contract": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/TRAIN-CONTRACT.json",
+  "contract_sha256": "d220997f2ae0aaea6ccf52709d86f66ddf090ea31ca44e89eab76b6a68db2c9d",
+  "routine": "/Users/xiangzheng/code/robotics/microduck-sim/extensions/battery-walk-20261122/fast-20261128/TB-ROBOT-EXAM.md",
+  "pass": "one file: 5 of 6 turns >= 30 deg with <= 3 cm forward, 2 of 3 backs >= 6 cm, forward 7 to 20 cm in 2 of 3, 0 falls",
+  "kill": "every file falls 1 or more times, or no file has turn creep median under 5 cm and retreat median over 4 cm",
+  "by": "xiangzheng",
+  "at": "2026-11-30T18:07:44+00:00",
+  "host": "xiangzhengdeMacBook-Pro.local",
+  "note": "no simulator gate: the robot exam of this contract stage judges the set (gate_passed stays false)",
+  "previous_active": "/home/radxa/policies/bw-q-lean-imu"
+ },
+ "note": "Shawn 2026-11-30: forward S3 (walkfwd61), turns and backing TB2 a1 7499 (walk61/stand61); walk_brain WALKFWD"
+}

@@ -97,6 +97,23 @@ record, or gated on a planned robot, is refused.
 
 `rollback` deletes ~/duck-policy, so the next brain start loads walk61 again (with `--restart`, at once).
 
+A set staged for a robot exam that a training contract names (the robot is the judge, the stage's `robot_exam`) goes on
+without a simulator gate, only through `exam`, and only for a stage that carries a robot_exam:
+
+  uv run --no-sync python cmu/deploy/deploy_policy.py exam --name bw-t2-trim4b --staged DIR \
+      --robot-exam T2 --contract path/to/TRAIN-CONTRACT.json [--restart] [--dry-run | --stage-only]
+
+DIR is a prebuilt set (the base set's files plus candidates, its MANIFEST.json with "files" sha256 for every file, e.g.
+battery-walk-20261122/fast-20261128/stage_set.py). `exam` refuses unless every file hashes to the MANIFEST, the MANIFEST
+name is --name, every candidate slot holds a 61 -> 14 ONNX, gate_model is the robot as it is now (cmu/model/current.json
+variant and mass manifest hash, no payload, not planned), its brain args pass the whitelist and equal its brain-args
+file, and the contract has exactly one stage with that id, status "running" and a robot_exam with a routine. The
+MANIFEST copied to the robot keeps gate_passed false and adds robot_exam {stage, contract and its sha256, routine, pass,
+kill, by, at, host, previous_active (what ~/duck-policy named before)}; then the copy, hash compare, ~/duck-policy and
+--restart are as for deploy. --dry-run checks everything here and prints the copy and switch it would make, with no ssh;
+--stage-only copies to ~/policies-staging/<name> and compares hashes, never writes ~/duck-policy. `use` still refuses
+such a set (no passed or forced gate); a second exam install of it goes through `exam` again.
+
 A candidate the gate rejects is copied only on Shawn's word, and then through this script so the robot keeps the record:
 
   uv run --no-sync python cmu/deploy/deploy_policy.py deploy path/to/walk.onnx --name my-walk --deploy-despite-gate "<his words>"
@@ -675,9 +692,115 @@ def use(name, restart):
     activate(dest, restart, f"use: {dest} is the active policy set")
 
 
+def contract_exam(contract, stage_id):
+    """(robot_exam dict, contract sha256) of the one stage `stage_id` in TRAIN-CONTRACT.json `contract`; refuses a stage
+    that is missing, duplicated, not running, or without a robot_exam routine."""
+    if not contract or not os.path.isfile(contract):
+        fail(f"--contract {contract}: not found")
+    with open(contract) as f:
+        data = json.load(f)
+    found = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            if o.get("id") == stage_id and "kind" in o:
+                found.append(o)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(data)
+    if len(found) != 1:
+        fail(f"--robot-exam {stage_id}: {len(found)} stages with that id in {contract} (need exactly one)")
+    stage = found[0]
+    exam = stage.get("robot_exam")
+    if not isinstance(exam, dict) or not exam.get("routine"):
+        fail(f"--robot-exam {stage_id}: the stage carries no robot_exam with a routine in {contract}; a set goes on the "
+             "robot without a simulator gate only for a stage whose robot is its judge")
+    if stage.get("status") != "running":
+        fail(f"--robot-exam {stage_id}: stage status is {stage.get('status')!r}, not 'running'")
+    return exam, sha256(contract)
+
+
+def exam(name, staged, stage_id, contract, restart, dry_run=False, stage_only=False):
+    """Put a prebuilt staged set on the robot for the robot exam of contract stage `stage_id` (no simulator gate)."""
+    staged = os.path.abspath(staged or "")
+    path = os.path.join(staged, "MANIFEST.json")
+    if not os.path.isfile(path):
+        fail(f"--staged {staged}: no MANIFEST.json")
+    with open(path) as f:
+        manifest = json.load(f)
+    if manifest.get("name") != name:
+        fail(f"--staged {staged}: its MANIFEST names {manifest.get('name')!r}, not {name}")
+    want = manifest.get("files") or {}
+    got = {f: sha256(os.path.join(staged, f)) for f in sorted(os.listdir(staged)) if f != "MANIFEST.json"}
+    if not want or got != want:
+        fail(f"--staged {staged}: files do not hash to its MANIFEST "
+             f"({sorted(f for f in set(got) | set(want) if got.get(f) != want.get(f))})")
+    if not any(f.endswith(".onnx") for f in want):
+        fail(f"--staged {staged}: no .onnx in the set")
+    slots = list(manifest.get("slots") or [])
+    if not slots or any(s not in SLOTS for s in slots):
+        fail(f"--staged {staged}: MANIFEST slots {slots} are not a list of {', '.join(SLOTS)}")
+    for s in slots:
+        check_contract(os.path.join(staged, f"{s}.onnx"))
+    with open(os.path.join(ROOT, "cmu", "model", "current.json")) as f:
+        current = json.load(f)
+    gm = manifest.get("gate_model") or {}
+    if (gm.get("variant") != current["variant"] or gm.get("mass_manifest_sha256") != current["mass_manifest_sha256"]
+            or gm.get("payload_manifest") or gm.get("planned")):
+        fail(f"--staged {staged}: built on {gm or 'an unrecorded model'}, not the bare robot as it is now "
+             f"({current['variant']}, {current['mass_manifest_sha256'][:12]})")
+    brain_args = list(manifest.get("brain_args") or [])
+    if brain_args:
+        skill_rehearsal.parse_brain_args(" ".join(brain_args))
+    local_args = open(os.path.join(staged, "brain-args")).read().split() if "brain-args" in want else []
+    if local_args != brain_args:
+        fail(f"--staged {staged}: brain-args file {local_args} differs from MANIFEST brain_args {brain_args}")
+    robot_exam, contract_hash = contract_exam(contract, stage_id)
+    record = {"stage": stage_id, "contract": os.path.abspath(contract), "contract_sha256": contract_hash,
+              "routine": robot_exam.get("routine"), "pass": robot_exam.get("pass"), "kill": robot_exam.get("kill"),
+              "by": getpass.getuser(), "at": now_utc().isoformat(timespec="seconds"), "host": socket.gethostname(),
+              "note": "no simulator gate: the robot exam of this contract stage judges the set (gate_passed stays false)"}
+    print(f"exam: {name} for the robot exam of stage {stage_id} ({robot_exam.get('routine')}); {len(want)} files match "
+          f"its MANIFEST; slots {', '.join(slots)}; gate_passed {manifest.get('gate_passed')}"
+          + (f"; brain args {' '.join(brain_args)}" if brain_args else ""))
+    if dry_run:
+        print(f"dry run: would rsync {staged}/ to {HOST}:~/policies/{name}/ (MANIFEST with robot_exam), compare hashes, "
+              f"write ~/duck-policy = /home/<user>/policies/{name}" + (" and restart an idle brain" if restart else "")
+              + "; nothing sent")
+        return record
+    if stage_only:
+        home = ssh("echo $HOME")
+        dest = f"{home}/policies-staging/{name}"
+        ssh(f"mkdir -p {dest}")
+        p = subprocess.run(["rsync", "-a", "--checksum", staged + "/", f"{HOST}:{dest}/"], capture_output=True, text=True)
+        if p.returncode:
+            fail(f"rsync to {HOST}:{dest} failed: {p.stderr.strip()}")
+        if remote_hashes(dest) != {f: h for f, h in want.items() if f.endswith(".onnx")}:
+            fail(f"the copy in {HOST}:{dest} differs from the staged files")
+        print(f"stage-only: {HOST}:{dest} holds the set (hashes match); ~/duck-policy untouched")
+        return record
+    check_robot_launcher(brain_args)
+    record["previous_active"] = ssh("cat ~/duck-policy 2>/dev/null || true") or None
+    manifest["robot_exam"] = record
+    with open(path, "w") as f:
+        json.dump(manifest, f, indent=1, ensure_ascii=False)
+    copy_to_robot(staged, manifest, name, brain_args, restart)
+    return record
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("action", choices=("check", "deploy", "status", "use", "rollback", "record"))
+    ap.add_argument("action", choices=("check", "deploy", "status", "use", "rollback", "record", "exam"))
+    ap.add_argument("--staged", default=None, help="exam: the prebuilt set directory (with its MANIFEST.json)")
+    ap.add_argument("--robot-exam", default=None, metavar="STAGE",
+                    help="exam: the contract stage whose robot_exam judges this set")
+    ap.add_argument("--contract", default=None, help="exam: the TRAIN-CONTRACT.json holding that stage")
+    ap.add_argument("--dry-run", action="store_true", help="exam: check here, print the copy and switch, send nothing")
+    ap.add_argument("--stage-only", action="store_true",
+                    help="exam: copy to ~/policies-staging/<name> on the robot, never write ~/duck-policy")
     ap.add_argument("onnx", nargs="?", help="a candidate policy (61 inputs, 14 outputs) for the slots in --slots")
     ap.add_argument("--name", help="a short name for this policy (letters, digits, - and _)")
     ap.add_argument("--restart", action="store_true", help="restart an idle brain so it loads the change now")
@@ -730,6 +853,20 @@ def main():
     brain_args = skill_rehearsal.parse_brain_args(a.brain_args) if a.brain_args else []
     if a.name is not None and (not a.name or not all(c.isalnum() or c in "-_" for c in a.name)):
         fail("--name may hold letters, digits, - and _ only")
+    exam_flags = [f for f, v in (("--staged", a.staged), ("--robot-exam", a.robot_exam), ("--contract", a.contract),
+                                 ("--dry-run", a.dry_run), ("--stage-only", a.stage_only)) if v]
+    if a.action != "exam" and exam_flags:
+        fail(f"{', '.join(exam_flags)} go with exam only")
+    if a.action == "exam":
+        if not (a.name and a.staged and a.robot_exam and a.contract):
+            fail("exam needs --name, --staged DIR, --robot-exam STAGE and --contract TRAIN-CONTRACT.json")
+        if a.onnx or a.slot_file or a.slots or a.base_set or a.brain_args or a.deploy_despite_gate or a.reuse_check \
+                or payload or extras:
+            fail("exam takes a prebuilt set only (--staged); candidates, gates and brain args belong to check/deploy")
+        if a.dry_run and a.stage_only:
+            fail("--dry-run and --stage-only exclude each other")
+        exam(a.name, a.staged, a.robot_exam, a.contract, a.restart, a.dry_run, a.stage_only)
+        return
     if a.action == "use":
         if not a.name:
             fail("use needs --name (a set in ~/policies on the A7Z, e.g. bw-s2c-b2)")

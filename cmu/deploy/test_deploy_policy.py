@@ -907,3 +907,78 @@ def test_a_candidate_slot_without_a_gate_never_gets_gate_passed(tmp_path, monkey
         run_main(monkeypatch, "deploy", "--name", "trick", "--base-set", "base", "--slot-file", f"trick61={trick}",
                  "--reuse-check")
     assert "condition (e)" in str(e.value) and not copies
+
+
+def staged_exam_set(tmp_path, name="bw-t2-x", gate_model=None):
+    """A prebuilt staged set (as fast-20261128/stage_set.py writes it) and a contract whose stage T2 has a robot_exam."""
+    models = tmp_path / "sets" / name / "models"
+    models.mkdir(parents=True)
+    for f, body in (("walk61.onnx", b"cand"), ("stand61.onnx", b"cand"), ("seepick61.onnx", b"pick")):
+        (models / f).write_bytes(body)
+    (models / "brain-args").write_text(" ".join(SKILL_ARGS) + "\n")
+    current = json.load(open(sim_suite.CURRENT_FILE))
+    man = {"name": name, "slots": ["walk61", "stand61"], "gate_passed": False, "brain_args": SKILL_ARGS,
+           "gate_model": gate_model or {"variant": current["variant"], "mass_manifest_sha256": current["mass_manifest_sha256"]},
+           "files": {f: deploy_policy.sha256(str(models / f)) for f in sorted(os.listdir(models))}}
+    (models / "MANIFEST.json").write_text(json.dumps(man))
+    contract = tmp_path / "TRAIN-CONTRACT.json"
+    contract.write_text(json.dumps({"lines": [{"id": "W", "stages": [
+        {"id": "T2", "kind": "change", "status": "running", "robot_exam": {"routine": "checkup.sh", "pass": "p", "kill": "k"}},
+        {"id": "N2", "kind": "change", "status": "running", "early_training": {"waits_on": "N0R"}}]}]}))
+    return models, contract
+
+
+def test_exam_puts_a_staged_set_on_only_for_a_running_stage_with_a_robot_exam(tmp_path, monkeypatch):
+    monkeypatch.setattr(deploy_policy, "check_contract", lambda p: None)
+    models, contract = staged_exam_set(tmp_path)
+    copies = []
+    monkeypatch.setattr(deploy_policy, "copy_to_robot", lambda m, man, name, args, restart: copies.append((man, restart)))
+    robot = FakeRobot({}, None)
+    robot_calls = robot.__call__
+
+    def ssh(cmd, check=True):
+        return "/home/radxa/policies/bw-q-lean-imu" if cmd.startswith("cat ~/duck-policy") else robot_calls(cmd, check)
+    monkeypatch.setattr(deploy_policy, "ssh", ssh)
+    argv = ["--name", "bw-t2-x", "--staged", str(models), "--contract", str(contract)]
+    run_main(monkeypatch, "exam", *argv, "--robot-exam", "T2", "--restart")
+    man, restart = copies[-1]
+    assert restart and man["gate_passed"] is False and man["robot_exam"]["stage"] == "T2"
+    assert man["robot_exam"]["previous_active"] == "/home/radxa/policies/bw-q-lean-imu"
+    assert json.load(open(models / "MANIFEST.json"))["robot_exam"]["routine"] == "checkup.sh"
+    # the dry run sends nothing
+    monkeypatch.setattr(deploy_policy, "ssh", lambda *a, **k: pytest.fail("no ssh in a dry run"))
+    n = len(copies)
+    run_main(monkeypatch, "exam", *argv, "--robot-exam", "T2", "--dry-run")
+    assert len(copies) == n
+    # refusals: no robot_exam (N2 waits on N0R), unknown stage, a changed file, a set built on another robot
+    for stage in ("N2", "Q9"):
+        with pytest.raises(SystemExit):
+            run_main(monkeypatch, "exam", *argv, "--robot-exam", stage, "--dry-run")
+    (models / "walk61.onnx").write_bytes(b"other")
+    with pytest.raises(SystemExit) as e:
+        run_main(monkeypatch, "exam", *argv, "--robot-exam", "T2", "--dry-run")
+    assert "do not hash" in str(e.value)
+    other, contract2 = staged_exam_set(tmp_path / "o", gate_model={"variant": "plugged"})
+    with pytest.raises(SystemExit) as e:
+        run_main(monkeypatch, "exam", "--name", "bw-t2-x", "--staged", str(other), "--contract", str(contract2),
+                 "--robot-exam", "T2", "--dry-run")
+    assert "not the bare robot as it is now" in str(e.value)
+    assert len(copies) == n
+
+
+def test_the_default_refusal_stands_and_exam_flags_go_with_exam_only(tmp_path, monkeypatch):
+    models, contract = staged_exam_set(tmp_path)
+    for argv in (["deploy", "--name", "bw-t2-x", "--staged", str(models)], ["use", "--name", "x", "--robot-exam", "T2"],
+                 ["exam", "--name", "bw-t2-x", "--staged", str(models), "--robot-exam", "T2"],  # no --contract
+                 ["exam", "--name", "bw-t2-x", "--staged", str(models), "--robot-exam", "T2", "--contract", str(contract),
+                  "--deploy-despite-gate", "words"]):
+        with pytest.raises(SystemExit):
+            run_main(monkeypatch, *argv)
+    # `use` still refuses an exam set: gate_passed false, no forced record
+    man = json.load(open(models / "MANIFEST.json"))
+    man["robot_exam"] = {"stage": "T2"}
+    robot = FakeRobot({f: h for f, h in man["files"].items() if f.endswith(".onnx")}, man, brain_args=" ".join(SKILL_ARGS))
+    monkeypatch.setattr(deploy_policy, "ssh", robot)
+    with pytest.raises(SystemExit) as e:
+        run_main(monkeypatch, "use", "--name", "bw-t2-x")
+    assert "neither a passed gate nor a forced record" in str(e.value)

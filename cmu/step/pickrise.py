@@ -96,7 +96,7 @@ class PickRise(sl.StepLook):
         x, y = est if est is not None else (KNEEL_X, 0.0)
         self.try_n, self.align_n, self.app, self.meas = 1, 0, None, []
         self.obj = dict(x=float(x), y=float(y), size=sp.DEFAULT_SIZE, t=self.now(), cut=False)
-        self.sight, self.lost_backs, self.blind_ok, self.blind_pick, self.aim_gate = (x, y), 0, False, False, None
+        self.sight, self.backs, self.blind_ok, self.blind_pick, self.aim_gate = (x, y), 0, False, False, None
         self.pick_here, self.head, self.burst_m = None, None, None
         self.enter("aim", why)
 
@@ -166,7 +166,7 @@ def main():
     import ball_detect
     from duck_kin import DuckKin
 
-    lo, hi = sp.COLORS["orange"]
+    lo, hi = sp.ALT_COLORS["orange"]   # the orange pick-and-rise ran with (main moved COLORS 2026-11-28)
     detect = ball_detect.BallDetect(lo, hi, ap.MIN_AREA,
                                     learned=functools.partial(ball_detect.learned_target.detect, threads=2))
     send, cam = ap.send_file(a.cmd), ap.ShmCamera()

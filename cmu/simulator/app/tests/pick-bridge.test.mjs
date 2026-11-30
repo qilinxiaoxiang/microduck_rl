@@ -1,11 +1,10 @@
-// The remote's pick buttons (POST /api/a7z/pick): a real bridge in a Vite server, a stand-in `ssh` that runs the
-// remote command on this machine, duck-command.py for the lease, and a stand-in seepick.py under the A7Z's
-// ~/rt/microduck-sim/guide/firmware/mac path. Checks each button's seepick.py arguments (PICK_VARIANTS), the states
-// every page sees (running -> done from the result line), the lease refusal, one pick at a time, and that a stop
-// reaches seepick.py as SIGTERM (its own stop command is its business: test_hold_on.py).
+// The phone remote's Pick ball (POST /api/a7z/pick): a real bridge in a Vite server, a stand-in `ssh` that runs
+// duck-command.py on this machine and logs every session, and a stand-in pickrun.py (its name decides how it behaves).
+// Checks: a pick starts once and a second is refused, the page's own commands are refused while it runs but a stop is
+// written before and after the pick is killed (and pick_map is killed on the A7Z), another driver blocks the start, the
+// result line, and a pickrun that fails. Nothing here talks to a robot.
 import assert from "node:assert/strict";
-import {mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync, symlinkSync} from "node:fs";
-import {execFileSync} from "node:child_process";
+import {mkdtempSync, writeFileSync, readFileSync, chmodSync, existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -14,32 +13,32 @@ const A = {id: "a", name: "Shawn"}, B = {id: "b", name: "Teammate"};
 const here = p => fileURLToPath(new URL(p, import.meta.url));
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const dir = mkdtempSync(join(tmpdir(), "duck-pick-"));
-const cmdFile = join(dir, "duck_cmd.json"), argsLog = join(dir, "args");
-writeFileSync(cmdFile, JSON.stringify({mode: "monitor"}));
+const cmdFile = join(dir, "duck_cmd.json"), log = join(dir, "log"), runs = join(dir, "runs");
+writeFileSync(cmdFile, JSON.stringify({mode: "walk", vx: 0, vy: 0, vtheta: 0}));
+writeFileSync(log, "");
+writeFileSync(runs, "");
 writeFileSync(join(dir, "ssh"), `#!/bin/bash
 while [[ $1 == -* ]]; do [[ $1 == -T ]] && shift || shift 2; done
 shift
-case "$*" in *duck-telemetry*|*a7z_cam*) exit 1;; esac
+case "$*" in *duck-telemetry*|*a7z_cam*) exit 1;; *pick_map*) echo "remote: $*" >> ${log}; exit 0;; esac
 exec bash -c "$*"
 `);
 chmodSync(join(dir, "ssh"), 0o755);
-const mac = join(dir, "rt/microduck-sim/guide/firmware/mac");
-mkdirSync(mac, {recursive: true});
-mkdirSync(join(dir, ".venvs/duck-policy/bin"), {recursive: true});
-symlinkSync(execFileSync("which", ["python3"]).toString().trim(), join(dir, ".venvs/duck-policy/bin/python"));
-// a pick that logs its arguments, prints two phases and a result; "--slow" in the env waits for SIGTERM instead
-writeFileSync(join(mac, "seepick.py"), `import json, os, signal, sys, time
-open(${JSON.stringify(argsLog)}, "a").write(" ".join(sys.argv[1:]) + "\\n")
-def term(*_):
-    print("interrupted: monitor written (hold the pose)", flush=True)
-    print(json.dumps({"ok": False, "why": "interrupted"}), flush=True)
+// stand-in pickrun: --note carries the page's name, which picks the behaviour
+const fake = join(dir, "pickrun.py");
+writeFileSync(fake, `import json, sys, time
+note = " ".join(sys.argv[1:])
+open(${JSON.stringify(runs)}, "a").write(note + "\\n")
+if "--dry-run" in sys.argv:
+    print("dry run, nothing written or started")
+    print("PICKRUN_RESULT " + json.dumps({"result": "dry-run", "plan": ["x"], "results": "/r/results.jsonl"}))
     sys.exit(0)
-signal.signal(signal.SIGTERM, term)
-print("[1.0] start -> aim", flush=True)
-if os.path.exists(${JSON.stringify(join(dir, "slow"))}):
-    time.sleep(30)
-print("[4.0] pick -> done: hold-on 5.0 s: holding, monitor", flush=True)
-print(json.dumps({"ok": True, "why": "hold-on 5.0 s: holding, monitor", "tries": 1, "attempts": []}), flush=True)
+if "Broken" in note:
+    print("A7Z unreachable", file=sys.stderr); sys.exit(1)
+time.sleep(30 if "Slow" in note else 1.5)
+print("开始：找球、量位置、叼一次 ...")
+print("PICKRUN_RESULT " + json.dumps({"stamp": "1128-210000", "result": "叼住", "ahead_cm": 3.2, "left_cm": -0.5,
+      "jaw_deg": 12.04, "record": "/r/1128-210000", "results": "/r/results.jsonl"}, ensure_ascii=False))
 `);
 process.env.PATH = `${dir}:${process.env.PATH}`;
 process.env.MICRODUCK_CMD_PATH = cmdFile;
@@ -47,10 +46,11 @@ process.env.MICRODUCK_ROBOT_HOST = "fake-a7z";
 process.env.HOME = dir;
 
 const {createServer} = await import("vite");
-const {a7zBridge, PICK_VARIANTS} = await import("../a7z-bridge.mjs");
+const {a7zBridge, pickLine} = await import("../a7z-bridge.mjs");
 const server = await createServer({configFile: false, root: here(".."), logLevel: "silent",
   plugins: [a7zBridge({script: here("../../desktop/duck-telemetry.py"), commandScript: here("../../desktop/duck-command.py"),
-    stabilizeScript: here("../../desktop/duck-stabilize.py"), shutdownScript: here("../../desktop/duck-shutdown.sh")})],
+    stabilizeScript: here("../../desktop/duck-stabilize.py"), shutdownScript: here("../../desktop/duck-shutdown.sh"),
+    pickScript: fake, pickPython: "python3"})],
   server: {host: "127.0.0.1", port: 0, hmr: false}});
 await server.listen();
 const base = `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -66,57 +66,91 @@ const stream = await fetch(`${base}/api/a7z/stream`, {signal: ctl.signal});
         if (m.pick) seen.push(m.pick);
       }
     }
-  } catch { /* aborted at the end */ }
+  } catch { /* closed below */ }
 })();
 const post = async (path, body) => {
-  const r = await fetch(`${base}${path}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const r = await fetch(base + path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   return {status: r.status, ...(await r.json())};
 };
-const until = async (pred, what, ms = 15000) => {
-  for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (pred()) return;
-  assert.fail(`timed out waiting for ${what}; pick states seen: ${JSON.stringify(seen.map(p => p.state))}`);
+const get = async path => (await fetch(base + path)).json();
+const until = async (test, what, ms = 15000) => {
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (await test()) return;
+  assert.fail(`timed out: ${what}`);
 };
-const args = () => readFileSync(argsLog, "utf8").trim().split("\n");
-writeFileSync(argsLog, "");
+const cmd = () => JSON.parse(readFileSync(cmdFile));
+const walk = {mode: "walk", vx: 0.25, vy: 0, vtheta: 0, for_s: 1.5};
 
-try {
-  // the one button's arguments: the ball dock alone (the baseline and r1 pick buttons are gone)
-  assert.deepEqual(PICK_VARIANTS, {dock: "--color orange --dock-only"});
+// no driver id: refused before anything runs
+assert.equal((await post("/api/a7z/pick", {})).status, 400);
+assert.equal((await get("/api/a7z/pick")).running, false);
 
-  // unknown variants, the removed buttons included: refused before anything runs
-  for (const variant of ["r9", "r1", "baseline"])
-    assert.equal((await post("/api/a7z/pick", {op: "start", variant, client: A})).status, 400);
+// start: answered at once as running, a second press refused, the page's own commands refused while it runs
+let a = await post("/api/a7z/pick", {client: A});
+assert.equal(a.status, 200);
+assert.equal(a.pick.state, "running");
+const again = await post("/api/a7z/pick", {client: A});
+assert.equal(again.status, 409);
+assert.match(again.error, /already running/);
+const during = await post("/api/a7z/cmd", {op: "set", cmd: walk, client: A});
+assert.equal(during.status, 409);
+assert.match(during.error, /pick is running/);
+assert.equal(cmd().vx, 0, "a walk was written during the pick");
+assert.equal((await post("/api/a7z/cmd", {op: "merge", patch: {quack: "new"}, client: A})).status, 409);
+// the lease is the presser's (another bridge's page would be refused by duck-command.py)
+assert.equal((await post("/api/a7z/cmd", {op: "read"})).ok, true);
+await until(async () => (await get("/api/a7z/pick")).pick?.state === "done", "the pick ends");
+let s = (await get("/api/a7z/pick")).pick;
+assert.equal(s.result, "叼住");
+assert.equal(s.line, "Pick: held · ball 3.2 cm ahead of the toes, 0.5 cm right · jaw 12.0 deg");
+assert.equal(s.record, "/r/1128-210000");
+assert.equal(s.results, "/r/results.jsonl");
+assert.match(s.tail, /开始/);
+assert.ok(seen.some(p => p.state === "running") && seen.at(-1).state === "done", "pages saw running, then done");
+assert.equal(readFileSync(runs, "utf8").trim().split("\n").length, 1, "the second press started pickrun again");
+assert.match(readFileSync(runs, "utf8"), /--note phone remote \(Shawn\)/);
+// after the pick the page drives again
+assert.equal((await post("/api/a7z/cmd", {op: "set", cmd: walk, client: A})).ok, true);
 
-  // "Dock to ball" runs to its result line; every page sees running, then done with the result
-  let a = await post("/api/a7z/pick", {op: "start", variant: "dock", client: A});
-  assert.equal(a.ok, true, JSON.stringify(a));
-  await until(() => seen.some(p => p.state === "done"), "dock done");
-  assert.deepEqual(args(), [PICK_VARIANTS.dock]);
-  assert.equal(seen[0].state, "running");
-  assert.equal(seen.at(-1).variant, "dock");
-  assert.match(seen.at(-1).line, /Succeeded/);
-  assert.ok(seen.some(p => /pick -> done/.test(p.line ?? "")), "seepick.py's log lines reach the page");
+// stop during a pick: the stop is written, pickrun ends, pick_map is killed on the A7Z, the stop stays
+a = await post("/api/a7z/pick", {client: {id: "a", name: "Slow"}});
+assert.equal(a.status, 200);
+await sleep(300);
+const stop = await post("/api/a7z/cmd", {op: "set", cmd: {mode: "monitor"}, client: {id: "a", name: "Slow"}});
+assert.equal(stop.ok, true);
+assert.deepEqual(cmd(), {mode: "monitor"});
+assert.match(readFileSync(log, "utf8"), /remote: pkill -f pick_map\.py/);
+await until(async () => (await get("/api/a7z/pick")).pick?.state === "stopped", "the pick is stopped");
+s = (await get("/api/a7z/pick")).pick;
+assert.match(s.line, /^Pick stopped: Stop pressed/);
+assert.ok(Date.now() / 1000 - s.started < 10, "pickrun was not killed (it sleeps 30 s)");
 
-  // A holds the lease: B's pick is refused with the driver's name, and nothing runs
-  a = await post("/api/a7z/pick", {op: "start", variant: "dock", client: B});
-  assert.equal(a.status, 409);
-  assert.equal(a.driver?.name, "Shawn");
-  assert.equal(args().length, 1);
+// someone else driving: refused, pickrun not started
+const before = readFileSync(runs, "utf8");
+assert.equal((await post("/api/a7z/cmd", {op: "set", cmd: walk, client: B})).status, 409, "the lease is still A's");
+await post("/api/a7z/cmd", {op: "take", client: B});
+assert.equal((await post("/api/a7z/cmd", {op: "set", cmd: walk, client: B})).ok, true);
+a = await post("/api/a7z/pick", {client: A});
+assert.equal(a.status, 409);
+assert.match(a.error, /Teammate is driving/);
+assert.equal(readFileSync(runs, "utf8"), before, "pickrun ran while someone else drove");
+await post("/api/a7z/cmd", {op: "set", cmd: {mode: "monitor"}, client: A});  // a stop hands the lease back
 
-  // "Dock to ball", a long run: a second start is refused, Stop ends it through SIGTERM
-  writeFileSync(join(dir, "slow"), "");
-  seen.length = 0;
-  a = await post("/api/a7z/pick", {op: "start", variant: "dock", client: A});
-  assert.equal(a.ok, true, JSON.stringify(a));
-  await until(() => seen.some(p => /start -> aim/.test(p.line ?? "")), "dock running");
-  assert.equal(args().at(-1), PICK_VARIANTS.dock);
-  assert.equal((await post("/api/a7z/pick", {op: "start", variant: "dock", client: A})).status, 409);
-  await post("/api/a7z/pick", {op: "stop", client: A});
-  await until(() => seen.some(p => p.state === "stopped"), "stopped");
-  assert.ok(seen.some(p => /interrupted/.test(p.line ?? "")), "seepick.py got SIGTERM and ran its own stop");
-  console.log("pick-bridge: ok");
-} finally {
-  ctl.abort();
-  await server.close();
-}
+// pickrun fails: state failed with its last error line
+a = await post("/api/a7z/pick?wait=1", {client: {id: "a", name: "Broken"}});
+assert.equal(a.pick.state, "failed");
+assert.equal(a.pick.line, "Pick failed: A7Z unreachable");
+
+// dry run (the deploy check): no lease claim, waits for the answer
+a = await post("/api/a7z/pick?wait=1", {client: B, dry_run: true});
+assert.equal(a.pick.state, "done");
+assert.equal(a.pick.line, "Pick: dry run (nothing moved)");
+assert.match(readFileSync(runs, "utf8").trim().split("\n").at(-1), /^--dry-run$/);
+
+assert.equal(pickLine({result: "摔倒", why: "x"}), "Pick: fell · reason: x");
+assert.equal(pickLine({result: "没开始", why: "舵机没上力", why_en: "servo torque is off"}), "Pick: not started · reason: servo torque is off");
+assert.equal(pickLine({result: "中途停", why: "大脑切走了"}), "Pick: stopped midway · reason: see the run record");
+assert.ok(existsSync(fake));
+ctl.abort();
+await server.close();
+console.log("pick-bridge: ok");
 process.exit(0);

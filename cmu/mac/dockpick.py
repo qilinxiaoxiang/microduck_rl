@@ -204,6 +204,7 @@ class DockOdom:
 class DockPick(sp.SeePick):
     """The coordinator. Camera, state, commands as seepick.SeePick (its measure() and pix_box()); state rows also carry
     dock_cmd (seepick.SeeTail)."""
+    alt_flow = True   # pick-and-rise: seepick's ALT_* variables (ALT_PIX_SEEN_S, ALT_RESEED_PHASES)
 
     def __init__(self, kin, latest_frame, state, state_at, send, detect, tries=2, hold_s=5.0, now=None, log=print,
                  dock_only=False):

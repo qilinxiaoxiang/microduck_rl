@@ -3,7 +3,7 @@
 The browser rig (app/src/game/duck.js buildRig) reads a kinematics.json body tree plus one GLB of named meshes. This
 script keeps the official body tree and joints (app/public/robot/mjlab/kinematics.json, checked here against the
 official MJCF body frames) and replaces every body's geoms with the CMU visual meshes from visual/visual.json, so the
-browser draws the same robot as the MuJoCo models built with visual.py. Physics in the browser keeps the official
+browser draws the same robot as the current MuJoCo model. Physics in the browser keeps the official
 collision meshes (robot/mjlab/), exactly as the Python sims do.
 
   /tmp/microduck-cad-venv/bin/python cmu/model/export_web.py [--app PATH]
@@ -19,6 +19,7 @@ import numpy as np
 import trimesh
 
 import make_visual
+from visual import current_model
 
 MODEL_DIR = Path(__file__).resolve().parent
 REPO_ROOT = MODEL_DIR.parents[1]
@@ -58,7 +59,9 @@ def main() -> None:
     app = Path(args.app)
     out = app / "public/robot/cmu"
     out.mkdir(parents=True, exist_ok=True)
-    visual = json.loads((MODEL_DIR / "visual/visual.json").read_text())
+    current = current_model()
+    visual_path = REPO_ROOT / current["visual"]
+    visual = json.loads(visual_path.read_text())
     kin = json.loads((app / "public/robot/mjlab/kinematics.json").read_text())
     err = check_frames(kin)
     if err > 1e-4:
@@ -67,7 +70,7 @@ def main() -> None:
     scene = trimesh.Scene()
     by_body: dict[str, list[dict]] = {}
     for g in visual["geoms"]:
-        mesh = trimesh.load(MODEL_DIR / "visual" / g["file"], force="mesh")
+        mesh = trimesh.load(visual_path.parent / g["file"], force="mesh")
         mesh = make_visual.reduce(mesh, WEB_FACES * (2 if g["colour"] in make_visual.PRINTED else 1))
         scene.add_geometry(mesh, geom_name=g["mesh"], node_name=g["mesh"])
         rough, metal = FINISH.get(g["colour"], (0.5, 0.0))
@@ -78,7 +81,8 @@ def main() -> None:
     for b in kin["bodies"]:
         b["geoms"] = by_body.get(b["name"], [])
     kin.update(mesh_dir="/robot/cmu", glb="/robot/cmu/cmu.glb", jaw=visual["jaw"],
-               source="microduck_rl/cmu/model/export_web.py from cmu/model/visual/visual.json (fitted.json)",
+               source=f"microduck_rl/cmu/model/export_web.py from {current['visual']}",
+               model_variant=current["variant"],
                guide_revision=visual.get("guide_revision"))
     (out / "cmu.glb").write_bytes(scene.export(file_type="glb"))
     (out / "kinematics.json").write_text(json.dumps(kin, indent=1) + "\n")

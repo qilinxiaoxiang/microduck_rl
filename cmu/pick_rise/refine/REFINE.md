@@ -313,7 +313,7 @@ training does not close that gap; the camera lead below does.
 `robot_kneel_check.py` runs the kneel through `cmu/mac/brain_sim_check.py` the way the demo starts it:
 - walk_wired / walk_brain / the jaw controller / the picture box / the guards;
 - rcn030 in walk61 and stand61, 918 g body, servo noise 1;
-- the head aimed at the ball for 1 s (new `--sp-gaze`), then the dk kneel with hold-on (`--sp-policy` / `--sp-phase`
+- the head aimed at the ball for 1 s (new `--sp-gaze`), then the dk kneel with hold-on (`--sp-policy`, renamed `--alt-sp-policy` in the 2026-11-30 merge / `--sp-phase`
   now also work without `--sp-dock`).
 
 | kneel, 40 runs, ball within 1 cm of 9.45 cm | held | fell | of them the 55 deg tilt guard |

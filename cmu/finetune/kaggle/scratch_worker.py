@@ -479,7 +479,10 @@ def main(argv=None):
     press = press_module()
     if press is not None:
         press.add_press_arguments(ap)
+    from mjlab_microduck.tasks import cmu_small_step as small_step  # N2 tracking variants, all off by default
+    small_step.add_small_step_arguments(ap)
     args = ap.parse_args(argv)
+    small_step.check_small_step_args(args)
     pack = args.model in PACK_VARIANTS
     if not pack and (args.thrust_lift is not None or args.thrust_told or args.pack_ramp_iters):
         ap.error(f"--thrust-lift / --thrust-told / --pack-ramp-iters need --model {PACK_VARIANTS[0]}")
@@ -619,6 +622,7 @@ def main(argv=None):
         gate_record = apply_upright_progress_gate(env_cfg, window_s=args.upright_gate_window,
                                                   v_ref=args.upright_gate_vref, terms=gate_terms)
     fall_record = apply_fall_cost(env_cfg, args.fall_cost)
+    small_record = small_step.apply_small_step_options(env_cfg, args)
 
     record = dict(run_name=args.run_name, task=TASK, route="scratch (Pollen recipe unchanged)", model=args.model,
                   conditions=args.conditions, seed=args.seed, num_envs=args.num_envs, max_iters=args.max_iters, save_interval=args.save_interval,
@@ -658,6 +662,13 @@ def main(argv=None):
         record["fall_cost"] = fall_record
     if args.max_lr is not None:
         record["max_lr"] = args.max_lr
+    if small_record:
+        record["small_step"] = small_record
+    if args.step_stop_iter or args.fall_stop_share:
+        record["step_stop"] = dict(iter=args.step_stop_iter, ratio=args.step_stop_ratio, fall_share=args.fall_stop_share)
+    if args.step_patience:
+        record["step_patience"] = dict(patience=args.step_patience, warmup=args.step_patience_warmup,
+                                       min_delta=args.step_min_delta, metric="small_disp_ratio")
     (run_dir / "run_record.json").write_text(json.dumps(record, indent=1, default=str))
 
     env = ManagerBasedRlEnv(cfg=env_cfg, device=device)
@@ -690,9 +701,13 @@ def main(argv=None):
             self.last_row = None
             self.first_it = 0  # this run's first iteration (source iteration + 1 after --init-checkpoint)
             self.saves = 0
+            self.step_metrics = small_step.StepMetrics(u)
+            self.patience_rows = []  # --step-patience: this run's metrics rows
+            self.first_checked = False
             orig_step = self.logger.process_env_step
 
             def hooked_step(rewards, dones, extras, intrinsic_rewards=None):
+                self.step_metrics.tick(dones)
                 cmd, v = cm.get_command("twist"), robot.data.root_link_lin_vel_b
                 fwd = cmd[:, 0] > FWD_CMD_MIN
                 if fwd.any():
@@ -714,6 +729,19 @@ def main(argv=None):
 
             def hooked_log(*a, **k):
                 r = orig_log(*a, **k)
+                if not self.first_checked:  # first-iteration self-check (train_checks.first_iter_values)
+                    self.first_checked = True
+                    from mjlab_microduck import train_checks
+                    std = k.get("action_std")
+                    why = train_checks.first_iter_values(
+                        int(self.env.num_envs), args.num_envs, int(self.cfg["num_steps_per_env"]), 24,
+                        losses=k.get("loss_dict") or {}, action_std=float(std.mean()) if std is not None else None)
+                    status("first_iter", ok=why is None, reason=why)
+                    if why:
+                        out["failed"], out["exit"] = True, 11
+                        out["stop"] = f"FIRST_ITER_FAILED at iteration {int(k['it'])}: {why}"
+                        print("[scratch] STOP:", out["stop"], flush=True)
+                        raise StopTraining(out["stop"])
                 self.after_iteration(int(k["it"]))
                 return r
             self.logger.log = hooked_log
@@ -733,6 +761,8 @@ def main(argv=None):
                            **{k: round(s / c, 4) for k, (s, c) in self.cwin.items() if c})
                 for k, val in self.clast.items():  # window statistics: the value at the row, then a new window
                     row[k] = round(val, 4)
+                row.update(self.step_metrics.row())  # small_disp_ratio, small_lift_share, fall_share
+                self.step_metrics.reset()
                 self.cwin, self.clast = {}, {}
                 if self.cwin_window:
                     self.twist.reset_near_stats()
@@ -763,6 +793,16 @@ def main(argv=None):
                 if why:
                     out["failed"] = True
                     out["stop"] = f"near stop at iteration {it}: {why}"
+            if not out["stop"] and it % args.metric_interval == 0 and self.last_row:
+                why = small_step.step_stop_reason(args, it - self.first_it, self.last_row)
+                if why:
+                    out["failed"] = True
+                    out["stop"] = f"step stop at iteration {it}: {why}"
+            if not out["stop"] and args.step_patience and it % args.metric_interval == 0 and self.last_row:
+                self.patience_rows.append(dict(self.last_row))
+                d = small_step.step_plateau_decision(args, self.patience_rows)
+                if d and d["stop"]:  # not failed: the newest save is exported and STATUS reads DONE STOPPED_...
+                    out["stop"] = f"STOPPED_{d['stop'].upper()} at iteration {it}: {d['reason']}"
             if not out["stop"] and elapsed >= args.max_hours * 3600:
                 out["stop"] = f"wall cap {args.max_hours} h reached at iteration {it}"
             if out["stop"]:
@@ -799,6 +839,8 @@ def main(argv=None):
         loaded = load_init_checkpoint(runner, load_info, agent_cfg.num_steps_per_env)
         loaded["path"], loaded["sha256"] = init["path"], init["sha256"]
         runner.first_it = loaded["first_iteration"]
+        if args.reset_action_std is not None:
+            loaded["action_std_reset"] = small_step.reset_action_std(runner.alg.get_policy(), args.reset_action_std)
         record["init_checkpoint"] = loaded
         (run_dir / "run_record.json").write_text(json.dumps(record, indent=1, default=str))
         status("loaded")
@@ -839,7 +881,7 @@ def main(argv=None):
     status(verdict.lower(), iter=runner.current_learning_iteration, reason=stop_reason, last=runner.last_row)
     print(f"[scratch] {verdict}: {stop_reason}; final iteration {runner.current_learning_iteration}; {elapsed / 3600:.2f} h", flush=True)
     env.close()
-    return 2 if out["failed"] else 0
+    return out.get("exit", 2) if out["failed"] else 0
 
 
 if __name__ == "__main__":
