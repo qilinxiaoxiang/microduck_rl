@@ -69,6 +69,52 @@ run the test. Code: `cmu/mac/` (copied from Shawn's tree, 2026-11-30). Models: `
 - Old position estimate dropped real leg steps and overshot by 20 to 30 cm; the new fusion trusts the legs (2 cm in
   replay of the 2026-11-30 runs).
 
+
+## Optional camera detector comparison
+
+The live Fetch procedure above uses the team's YOLOE-11s `learned_target.onnx` with the `small orange ball` prompt and a confidence threshold of 0.10. Use these four ONNX exports to compare detectors on saved camera frames.
+
+| Detector | ONNX file | Offline confidence | Static mAP50–95 | Correct walk frames / 277 | Unmatched walk boxes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Original YOLOE-11s | `original_yoloe_11s.onnx` | 0.25 | 54.26% | 277 | 15 |
+| YOLOE-11s fine-tuned on domain-randomized images | `dr_yoloe.onnx` | 0.85 | 59.68% | 276 | 18 |
+| YOLO11n distilled from the fine-tuned teacher | `student_dr_teacher.onnx` | 0.95 | 54.92% | 273 | 13 |
+| YOLO11n distilled from the original teacher | `student_original_teacher.onnx` | 0.85 | 52.39% | 269 | 4 |
+
+Static AP uses 240 independently rendered MuJoCo test images. The walk results use 598 saved frames from 40 simulated Walk61 runs. The ball center was in view in 277 frames. The thresholds in the table apply to these offline comparisons.
+
+All four exports accept 640 × 384 inputs and use the fixed class `small orange ball`. The adapter pads each 640 × 360 camera image and returns boxes in original-image coordinates. The [Fetch camera detector pre-release](https://github.com/qilinxiaoxiang/microduck_rl/releases/tag/fetch-yoloe-20261130) contains the ONNX files and SHA-256 manifest.
+
+From the repository root, using a Python environment with ONNX Runtime, NumPy and OpenCV, set the model path and threshold from the table.
+
+```sh
+python3 cmu/mac/learned_target.py head_camera.jpg \
+  --model ./original_yoloe_11s.onnx --prompts 'small orange ball' \
+  --conf 0.25 --threads 2 --out boxed.jpg
+```
+
+### Try a selected detector on the duck
+
+Download and unpack `fetch-yoloe-onnx-20261130.zip` from the pre-release. Use Step 3 to put the updated `seepick.py` on the duck. From your laptop, copy the one ONNX file you want to try. This example uses the student trained by the DR teacher.
+
+```sh
+ssh radxa@DUCK_IP 'mkdir -p ~/duck-vision'
+scp student_dr_teacher.onnx radxa@DUCK_IP:duck-vision/
+```
+
+In the Radxa SSH session, use `--observe` to see detections for 15 seconds without moving. Set `MODEL` and `CONF` from the table for a different variant.
+
+```sh
+cd ~/rt/microduck-sim/guide/firmware/mac
+PY=/home/radxa/.venvs/duck-policy/bin/python
+MODEL="$HOME/duck-vision/student_dr_teacher.onnx"
+CONF=0.95
+"$PY" seepick.py --color orange --detector yoloe --observe 15 \
+  --detector-model "$MODEL" --detector-conf "$CONF"
+```
+
+For the full Fetch test, append `--detector-model "$MODEL" --detector-conf "$CONF"` to the `seepick.py` command in Step 5. Omit both flags to use the team detector and its default threshold.
+
 ## Goal
 
 A single video: say the duck's name, it finds the ball, brings it back.
