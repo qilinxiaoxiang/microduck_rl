@@ -12,6 +12,18 @@ Each one has a **sim gate first**, then robot blocks. `cmu/pick_rise/gates_20261
 three sim gates. A policy whose gate fails stays held back in `cmu/step/arms.json`; **only Michael fills in
 `waived_by`**. Agents do not edit `waived_by`, and do not install or arm anything on the robot.
 
+**Ready to run (2026-11-29).** Sim gates all pass (Results). `arms.json`: kneel rj_s4_4496 (gate PASS), walkers
+rcn030_w918 and rcs_l30_w918 waived by Michael. Session start, as `EXPERIMENT-pickrise.md` P0:
+
+    git pull                                   # branch pick-and-rise
+    cmu/step/step.sh check
+    cmu/step/step.sh install                   # copies both walkers, the kneel, pickrise.py (KNEEL_X 7.85 cm)
+    cmu/step/step.sh arm rcn030_w918           # or rcs_l30_w918; HOLD the duck. Switch arms between blocks the same way
+    cmu/step/step.sh pick-check                # the arm, and that the brain loaded rj_s4_4496
+
+rcs_l30's burst table is rcn030's (it has never walked on the robot); log its X1 bursts so `odom_report.py` can
+replace it. The ball for kneel-alone runs goes **7.85 cm** ahead (no longer 9.5).
+
 **Order:** X1 and X2 do not depend on each other; run either first. X3 only after both have passed on the robot.
 Stop rules for every block are `RUNBOOK.md`'s: stop the session after one fall, two catches, any servo fault, or rocking
 that does not settle. Someone spots every run. Every run starts from Balance stand, never Fixed stand.
@@ -65,7 +77,7 @@ In sim (RJ twin, median of 512 kneels) the jaw is still +0.24 rad open at the "g
 about 0.16 s later (+0.03 rad at phase 0.44); it holds at most 0.055 N m, about 0.6 N at the pads (8.6 cm from the
 pivot). If the real jaw is weaker or slower, the sim's jaw range moves down before X2 goes on.
 
-**K1 kneel alone** (5 runs; `step.sh kneel`): ball placed by hand at the chosen kneel's dx in front of the toe line,
+**K1 kneel alone** (5 runs; `step.sh kneel`): ball placed by hand 7.85 cm in front of the toe line (`pickrise.KNEEL_X`),
 centred. Expect: aim, kneel, bite, rise, 5 s holding, then the pose held. End a run with **Space** (holds the pose); never
 Balance stand while it is bent over. **Decision:** good when it holds in at least 3 of 5 with no fall.
 
@@ -74,7 +86,9 @@ Balance stand while it is bent over. **Decision:** good when it holds in at leas
 **Sim gate:** X1 and X2 both passed in sim, and `robot_kneel_check.py --walk <X1 walker>` still passes X2's bar (the
 walker fills stand61 under the kneel's start). e2e.py on the RJ twin with both policies is reported beside it.
 
-**Robot** (after X1 and X2 passed on the robot): `EXPERIMENT-pickrise.md`'s P1 (walk and aim, no kneel, 3 runs), then P3
+**Robot** (after X1 and X2 passed on the robot; the walker is X1's winner, rcn030 if X1 keeps it. In the training
+sim the full demo succeeds 0.56 with rcn030 and 0.41 with rcs_l30, whose walk-up refuses more often with the ball
+36-41 deg to the side): `EXPERIMENT-pickrise.md`'s P1 (walk and aim, no kneel, 3 runs), then P3
 (the demo, 5 runs, ball 30-45 cm ahead) with the new walker and kneel. First on F1, then on F3 if F1 goes well.
 **Decision:** good when P3 holds the ball in at least 2 of 5 runs with no fall (as `EXPERIMENT-pickrise.md`).
 

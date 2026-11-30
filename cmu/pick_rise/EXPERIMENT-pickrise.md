@@ -1,8 +1,9 @@
 # Pick-rise demo on the robot: walk to the ball, kneel, pick it up, hold it (set up 2026-11-27)
 
-**Status: the kneel blocks are locked.** `step.sh kneel` and `step.sh pick` refuse to run until the kneel's gate in
-`cmu/step/arms.json` ("kneel") passes, or Michael fills in its `waived_by`. The reason is in "Why it is locked" below.
-Blocks P0 and P1 need no kneel, but P1 walks on rcn030_w918, whose own gate also still needs Michael's waiver.
+**Status (2026-11-29): unlocked in sim.** The kneel in `cmu/step/arms.json` is now rj_s4_4496, retrained with the
+robot's jaw; its gate passes (robot_kneel_check 0.75 held, 0 falls, ball at `pickrise.KNEEL_X` 7.85 cm). Michael waived
+rcn030_w918 and rcs_l30_w918. The robot runs are set up in `EXPERIMENTS-20261128.md` (X1 walk, X2 kneel, X3 this demo).
+The history below (fa_s4, 9.45 cm, "Why it is locked") is kept as it was.
 Agents: do not edit `waived_by`, and do not install or arm anything on the robot.
 
 ## What the demo is
@@ -59,7 +60,7 @@ Someone spots the duck on every run. Every run starts from Balance stand, never 
     git pull                       # branch pick-and-rise
     cmu/step/step.sh check         # every line ok
     cmu/step/step.sh install       # prints "held back" for anything gated
-    cmu/step/step.sh arm rcn030_w918   # HOLD the duck (only once rcn030 is waived)
+    cmu/step/step.sh arm rcn030_w918   # HOLD the duck (or rcs_l30_w918; both waived 2026-11-29)
     cmu/step/step.sh pick-check    # the arm, and the kneel the brain loaded
 
 **P1 walk and aim, no kneel** (3 runs, ball 30-45 cm straight ahead, then 2 at 20 deg to each side):

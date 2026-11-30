@@ -146,7 +146,7 @@
     ]
    ],
    "gate": "FAIL deploy gate 2026-11-23 (diagnostic, Balance stand, 918 g body, against walk61 on the old body): no fall in the 5 real cases; tilt over the +2 deg bar by 2.4-3.8 deg in nominal, vx0.25 and vx0.2 (the 6 deg trim's forward lean); distance 0.59 / 0.45 m at vx0.25 / 0.2 against 0.69 / 0.48; falls in the stress cases drop8_imu35 x2 and floor_mu_bare (report only). walk61 on this body: no walk in nominal and vx0.2, falls in vx0.25 and imu_pitch4",
-   "waived_by": "",
+   "waived_by": "Michael Lin (2026-11-29, in chat: the deploy-gate diagnostic's tilt and distance against walk61; X1 sim gate passed)",
    "trained": "walk_step_r7 rcn_l30 @ 1499: Mjlab-WalkStep-RCSNR13 (main's robot conditions + servo read noise 1-3x), lambda 0.30, L1 0.3, base pitch trim 6 deg, fresh from walk61, battery-v2m5-w918-20261123",
    "bursts_source": "robot 2026-11-24 (Shawn, office carpet, step-runs cdcaad20, results/experiment-rcn030/20261124-170747-odom): the furthest seen per duration, max of servo odometry / 0.85 (it reads 8-15 % short in sim) and the camera. 1.3 s: 6 odometry bursts 13.3-18.5 cm, camera 16.6-23.0 cm (4); 0.8 s and 1.0 s: one burst each (10.8 and 9.1 cm by odometry, settled), so 1.0 s takes 0.8 s's value. The sim table was 0.046 / 0.058 / 0.087: the robot steps 2-3x further on carpet. Repeat the 0.8 and 1.0 s bursts to firm these up."
   },
@@ -174,7 +174,7 @@
     ]
    ],
    "gate": "FAIL deploy gate 2026-11-29 (diagnostic, cmu/step/results/round8/diag_rcs_l30.json, Balance stand, 918 g body, against walk61 on the old body), as rcn030: no fall in the 5 real cases; tilt over the +2 deg bar by 2.6 / 1.4 deg in vx0.25 / vx0.2; distance 0.76 / 0.61 / 0.44 m in nominal / vx0.25 / vx0.2 under 0.9 x walk61's; falls in the stress cases drop8_imu35 x2 and floor_mu_bare (report only). PASSES the X1 sim gate of cmu/pick_rise/EXPERIMENTS-20261128.md (results/gates/rcs_l30_1499__rj_s4_4496): floor mu 0.2 bursts 1.0 / 1.3 s fall 1 and 1 of 20 while walking or after the stop (rcn030 8 and 12), mu 1.0 / 0.5 none; servo noise: no falls at clean / SN1-3, bare floor 0 of 40 (rcn030 2), worst_sn2 124 of 200 (rcn030 132). Costs: bursts about 25 % shorter than rcn030's in sim, and in e2e.py (training side, with rj_s4_4496) the step-look refuses twice as often (0.32 against 0.16, ball 36-41 deg to the side), success 0.41 against 0.56",
-   "waived_by": "",
+   "waived_by": "Michael Lin (2026-11-29, in chat: the deploy-gate diagnostic's tilt and distance against walk61; X1 sim gate passed)",
    "trained": "walk_step_r8 rcs_l30 @ 1499: Mjlab-WalkStep-RCSNR13-Slip (rcn030's recipe with foot-floor friction drawn in [0.2, 1.3]), lambda 0.30, L1 0.3, base pitch trim 6 deg, fresh from walk61",
    "bursts_source": "rcn030_w918's robot table (2026-11-24), no robot run of this arm yet: in sim its bursts go about 25 % shorter than rcn030's (1.0 / 1.3 s: 3.8 / 5.0 cm against 5.2 / 7.0 at mu 1.0), so the table overstates its reach and the loop undershoots rather than passing the stop. Replace it with servo odometry from its first robot logs (odom_report.py)"
   }
