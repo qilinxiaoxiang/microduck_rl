@@ -210,7 +210,7 @@
    "bursts_source": "PLACEHOLDER: rcn030_w918's robot table (2026-11-24 carpet). S3 walks about 0.10-0.13 m/s at vx 0.25 (Shawn, FETCH-TEST.md), at or under rcn030's, so the planner under-walks; replace with step.sh single ruler bursts on this arm (odom_report.py)",
    "trained": "Shawn's set bw-tb2a1-s3fwd (built 2026-11-30, cmu/whole/sets/bw-tb2a1-s3fwd): TB2 a1 7499 + S3",
    "gate": "FAIL no deploy gate: the set's MANIFEST reads gate_passed false; no pick-rise sim gate with TB2/S3 under the kneel",
-   "waived_by": ""
+   "waived_by": "Michael Lin (2026-11-30, in chat: no deploy gate for Shawn's bw-tb2a1-s3fwd set, no kneel sim gate with TB2/S3 standing, placeholder bursts; ruler bursts not planned)"
   }
  ],
  "not_an_arm": {
