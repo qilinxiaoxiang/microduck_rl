@@ -177,6 +177,40 @@
    "waived_by": "Michael Lin (2026-11-29, in chat: the deploy-gate diagnostic's tilt and distance against walk61; X1 sim gate passed)",
    "trained": "walk_step_r8 rcs_l30 @ 1499: Mjlab-WalkStep-RCSNR13-Slip (rcn030's recipe with foot-floor friction drawn in [0.2, 1.3]), lambda 0.30, L1 0.3, base pitch trim 6 deg, fresh from walk61",
    "bursts_source": "rcn030_w918's robot table (2026-11-24), no robot run of this arm yet: in sim its bursts go about 25 % shorter than rcn030's (1.0 / 1.3 s: 3.8 / 5.0 cm against 5.2 / 7.0 at mu 1.0), so the table overstates its reach and the loop undershoots rather than passing the stop. Replace it with servo odometry from its first robot logs (odom_report.py)"
+  },
+  {
+   "name": "tb2s3_w918",
+   "file": "models/tb2a1_7499.onnx",
+   "sha": "6a4f582d2bd9964c",
+   "slots": [
+    "walk61",
+    "stand61"
+   ],
+   "walkfwd": {
+    "file": "models/s3fwd.onnx",
+    "sha": "fae3bfae017a852f",
+    "slot": "walkfwd61.onnx",
+    "note": "S3 (Shawn's bw-tb2a1-s3fwd walkfwd61): forward commands; TB2 a1 7499 in walk61/stand61 turns and backs. Needs a brain with WALKFWD (ported into ~/dock-stage walk_brain.py 2026-11-30)"
+   },
+   "base_trim_deg": 6.0,
+   "bursts": [
+    [
+     0.8,
+     0.127
+    ],
+    [
+     1.0,
+     0.127
+    ],
+    [
+     1.3,
+     0.23
+    ]
+   ],
+   "bursts_source": "PLACEHOLDER: rcn030_w918's robot table (2026-11-24 carpet). S3 walks about 0.10-0.13 m/s at vx 0.25 (Shawn, FETCH-TEST.md), at or under rcn030's, so the planner under-walks; replace with step.sh single ruler bursts on this arm (odom_report.py)",
+   "trained": "Shawn's set bw-tb2a1-s3fwd (built 2026-11-30, cmu/whole/sets/bw-tb2a1-s3fwd): TB2 a1 7499 + S3",
+   "gate": "FAIL no deploy gate: the set's MANIFEST reads gate_passed false; no pick-rise sim gate with TB2/S3 under the kneel",
+   "waived_by": ""
   }
  ],
  "not_an_arm": {
