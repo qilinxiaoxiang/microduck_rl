@@ -32,8 +32,9 @@ class Frame:
 class Duck:
     """walk_wired as the coordinator sees it: a burst moves it `gain` x the table's distance once, then it stands."""
 
-    def __init__(self, ball, gain=0.8, mode="walk", turn_gain=0.45):
+    def __init__(self, ball, gain=0.8, mode="walk", turn_gain=0.45, neck=0.22):
         self.t, self.ball, self.gain, self.mode, self.turn_gain = 100.0, list(ball), gain, mode, turn_gain
+        self.neck = neck   # what the robot reads standing: 0.22 under rcn030; TB2 holds it lower
         self.q, self.sent, self.bursts, self.last, self.i = dict(STAND), [], [], None, 0
         self.gyro = [0.0, 0.0, 0.0]
 
@@ -54,7 +55,7 @@ class Duck:
         head = c.get("head") or {}
         for n in ("head_pitch", "head_yaw"):
             self.q[n] = head.get(n, STAND[n])
-        self.q["neck_pitch"] = 0.22   # what the robot reads standing
+        self.q["neck_pitch"] = self.neck
 
     def state(self, t=None):
         return dict(t=self.t, mode=self.mode, gb=[0.0, 0.0, -1.0], q=dict(self.q), gyro=list(self.gyro), yaw=0.0, ok=True)
@@ -254,3 +255,21 @@ def test_a_ball_drifting_to_the_side_on_the_way_gets_a_turn_not_a_refusal():
     assert p.get("aim") and p["vtheta"] < 0
     far_side = sl.plan(0.40, -0.40 * math.tan(math.radians(50)), ARM["bursts"], aims=sl.MAX_AIMS)
     assert "refuse" in far_side          # turns used up: refused as before
+
+
+def test_the_scan_looks_far_first_then_nearer():
+    # Michael 2026-11-30: the horizon first (it covers the most floor), then closer and closer to the feet
+    pitches = [p["head_pitch"] for p in sl.SCAN]
+    assert pitches[0] == sl.HEAD_REST_PITCH and sl.SCAN[0]["head_yaw"] == 0.0
+    assert pitches == sorted(pitches) and max(pitches) <= sl.HEAD_PITCH_MAX
+
+
+@pytest.mark.parametrize("neck", [0.22, 0.05, -0.05])
+@pytest.mark.parametrize("ball", [(0.40, 0.0), (0.33, 0.05)])
+def test_a_lower_held_neck_still_finds_the_ball_and_reaches_the_window(neck, ball):
+    # TB2 (arm tb2s3_w918) holds the neck 0.2-0.45 rad lower than rcn030 under the same head command (robot
+    # 2026-11-30): the aimed re-look after a step can miss, and then the far-to-near scan finds the ball again
+    d = Duck(ball, neck=neck)
+    c = drive(d, make(d))
+    assert c.result["ok"], c.result
+    assert sl.STOP_R - sl.STOP_TOL - 0.005 <= math.hypot(*d.ball) <= sl.STOP_R + sl.STOP_TOL + 0.01

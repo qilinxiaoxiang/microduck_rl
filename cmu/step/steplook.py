@@ -43,8 +43,12 @@ STOP_TOL = 0.025           # picture starts 0.14 m out, at neck 0.35 0.17 m: clo
 R_MAX = 0.70               # m: further is for the approach, not for steps
 HEAD_PITCH_MAX = 1.1       # rad absolute: 1.3 tipped the stand on 2026-11-21, up to 1.1 held on 2026-11-20
 HEAD_YAW_MAX = 0.5         # rad: the range the step policy was trained to look in
-SCAN = tuple(dict(head_pitch=p, head_yaw=y) for p, y in ((0.85, 0.0), (1.1, 0.0), (0.6, 0.0), (0.85, 0.5),
-                                                          (0.85, -0.5)))
+HEAD_REST_PITCH = 0.349    # rad absolute: walk_brain NEUTRAL head_pitch, a zero head command (the furthest look)
+# far to near (Michael 2026-11-30: the horizon first, it covers the most floor, then closer and closer to the feet).
+# TB2 (arm tb2s3_w918) holds the neck 0.2-0.45 rad further down than rcn030 under the same head command: its old first
+# pose (0.85) looked short of a ball at 30-40 cm, which the rest pose saw at 30.7 cm (robot 2026-11-30 15:44)
+SCAN = tuple(dict(head_pitch=p, head_yaw=y) for p, y in ((HEAD_REST_PITCH, 0.0), (0.6, 0.0), (0.6, 0.5), (0.6, -0.5),
+                                                          (0.85, 0.0), (0.85, 0.5), (0.85, -0.5), (1.1, 0.0)))
 LOOK_N = 2                 # detections
 LOOK_AGREE_M = 0.03
 LOOK_MOVE_S = 0.8          # for the head to get there
@@ -147,6 +151,7 @@ class StepLook(sp.SeePick):
                          log=log, **kw)
         self.arm, self.single = arm, single
         self.scan_i, self.found, self.est, self.look_t0 = 0, [], None, None
+        self.lost_est = None   # the estimate a re-look did not confirm: the scan runs again, progress is still from here
         self.burst, self.steps, self.no_progress, self.aims = None, 0, 0, 0
 
     # measure() takes a late learned detection, and carries the colour track to the last sighting, only in the phases
@@ -191,14 +196,22 @@ class StepLook(sp.SeePick):
         if now - self.look_t0 < LOOK_S:
             return
         if self.est is not None:
-            self.finish(False, f"ball not seen again after step {self.steps} (last x {self.est[0]:.3f} y {self.est[1]:.3f})")
+            # the aimed re-look comes from rcn030's head geometry: scan again, far to near, before giving up
+            self.log(f"ball not seen again after step {self.steps} where expected (x {self.est[0]:.3f} y {self.est[1]:.3f}):"
+                     " scanning far to near")
+            self.lost_est, self.est = self.est, None
+            self.scan_i, self.found, self.look_t0 = 0, [], None
         elif self.scan_i + 1 < len(SCAN):
             self.scan_i, self.found, self.look_t0 = self.scan_i + 1, [], None
+        elif self.lost_est is not None:
+            self.finish(False, f"ball not seen again after step {self.steps}, not even by a full scan "
+                               f"(last x {self.lost_est[0]:.3f} y {self.lost_est[1]:.3f})")
         else:
             self.finish(False, "ball not found (put it 20-70 cm in front of the duck)")
 
     def looked(self, x, y):
-        before, self.est = self.est, (x, y)
+        before, self.est = self.est or self.lost_est, (x, y)
+        self.lost_est = None
         if self.burst is not None and before is not None:
             moved = math.hypot(*before) - math.hypot(x, y)
             self.attempts.append(dict(self.burst, before=[round(v, 3) for v in before], after=[round(x, 3), round(y, 3)],
