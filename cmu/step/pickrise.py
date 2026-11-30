@@ -71,13 +71,14 @@ def load_kneel(log_path, arms_file=sl.ARMS_FILE):
 
 class PickRise(sl.StepLook):
     def __init__(self, kin, latest_frame, state, state_at, send, detect, arm, kneel_only=False, hold_s=HOLD_S,
-                 dry=False, now=None, log=print, no_move=False):
+                 dry=False, now=None, log=print, no_move=False, motion_only=False):
         super().__init__(kin, latest_frame, state, state_at, send, detect, arm, dry=False, now=now, log=log)
         self.t2, self.policy, self.hold_s, self.tries = True, POLICY, hold_s, 1
         self.demo_dry, self.kneel_only = dry, kneel_only
         self.stage = "kneel" if kneel_only else "walk"
         self.walk_result = None
-        self.no_move = no_move   # --no-move (Michael 2026-11-30): only the head aims; a ball outside the kneel window ends the run
+        self.motion_only = motion_only   # --motion-only: the kneel at KNEEL_X at once, no aim, no window check
+        self.no_move = no_move or motion_only   # --no-move (Michael 2026-11-30): only the head aims; a ball outside the kneel window ends the run
 
     def enter(self, phase, why=""):
         if self.no_move and phase in BODY_MOVES:
@@ -90,7 +91,14 @@ class PickRise(sl.StepLook):
             sp.SeePick.finish(self, False, "the jaw is not calibrated or not read (jaw_deg missing in walk_wired's log)",
                               stop=False)
             return
-        if self.kneel_only:
+        if self.motion_only:
+            self.start_kneel(None, "motion only")
+            # no aim: the kneel's own spot, unseen (the training hand-over box), bitten at once
+            self.obj = dict(x=KNEEL_X, y=0.0, size=sp.DEFAULT_SIZE, t=self.now(), cut=False)
+            self.blind_pick = True
+            self.phase = "align"   # straight to the pick (seepick's align bites a blind_pick at once)
+            self.log(f"[{self.now():.1f}] motion only: kneel at x {KNEEL_X:.4f} y 0, no aim, the ball is not looked for")
+        elif self.kneel_only:
             self.start_kneel(None, "kneel only")
         else:
             super().p_start(st, now)
@@ -144,6 +152,9 @@ def main():
     p.add_argument("--preflight", action="store_true", help="say which walk arm and kneel the brain runs and exit")
     p.add_argument("--dry", action="store_true", help="walk and aim, print the kneel it would start, no kneel")
     p.add_argument("--kneel-only", action="store_true", help="no walk: the ball already 8-15 cm ahead")
+    p.add_argument("--motion-only", action="store_true",
+                   help="the kneel motion alone (bend, bite, rise, hold, monitor) at the kneel's own spot: no aim, no "
+                        "window check, the body never steps or turns; the ball may be anywhere or absent")
     p.add_argument("--no-move", action="store_true",
                    help="with --kneel-only: the body never steps or turns (no creep, turn or step back); the head aims, "
                         "and a ball outside the kneel window ends the run standing")
@@ -151,6 +162,7 @@ def main():
     p.add_argument("--max-s", type=float, default=200.0)
     p.add_argument("--trace", default=os.path.expanduser(f"~/duck-logs/pickrise_{time.strftime('%m%d-%H%M%S')}.jsonl"))
     a = p.parse_args()
+    a.kneel_only = a.kneel_only or a.motion_only
     if a.no_move and not a.kneel_only:
         p.error("--no-move goes with --kneel-only")
     if not 0 < a.hold_s <= sp.HOLD_MAX_S:
@@ -184,6 +196,7 @@ def main():
                                     learned=functools.partial(ball_detect.learned_target.detect, threads=2))
     send, cam = ap.send_file(a.cmd), ap.ShmCamera()
     ctl = PickRise(DuckKin(), cam.latest, tail.latest, tail.at, send, detect, arm, kneel_only=a.kneel_only, no_move=a.no_move,
+                   motion_only=a.motion_only,
                    hold_s=a.hold_s, dry=a.dry, log=lambda s: print(s, flush=True))
     try:
         end = time.time() + a.max_s

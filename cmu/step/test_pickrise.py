@@ -185,3 +185,17 @@ def test_no_move_ends_standing_when_the_ball_is_outside_the_window(ball):
     c = drive(d, make(d, kneel_only=True, no_move=True))
     assert not c.result["ok"] and not picks(d) and not body_moves(d)
     assert any(w in c.result["why"] for w in ("no-move", "not seen", "not found", "kneel only")), c.result
+
+
+@pytest.mark.parametrize("ball", [(pr.KNEEL_X, 0.0), (0.12, 0.03), (0.40, 0.0)])
+def test_motion_only_kneels_at_its_spot_at_once_without_a_step(ball):
+    # Michael 2026-11-30: test the motion alone. Wherever the ball is (or is not), the kneel starts at once at KNEEL_X
+    # with the unseen hand-over box, holds, and ends in monitor; the body never steps or turns
+    d = PickDuck(ball)
+    c = drive(d, make(d, kneel_only=True, motion_only=True))
+    ps = picks(d)
+    assert ps and not body_moves(d) and not d.bursts
+    assert ps[0]["policy"] == "dk" and ps[0]["phase"] == sp.HOLD_PHASE and ps[0]["object"]["seen"] is False
+    assert abs(ps[0]["object"]["x"] - pr.KNEEL_X) < 1e-3 and ps[0]["object"]["y"] == 0.0
+    assert d.sent[-1][1] == sp.MONITOR
+    assert c.result["ok"], c.result
