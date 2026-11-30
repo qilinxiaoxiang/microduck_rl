@@ -22,8 +22,8 @@ Chosen 2026-11-29 from the sim evals (Results below). Nothing new is installed.
 
 | | run, checkpoint | file | sha | chosen because |
 |---|---|---|---|---|
-| X1 walker | round 8 `rcs_l30` @ 1499 (`walk_step_r8/2026-11-28_21-00-56_rcs_l30`) | `cmu/step/models/round8/rcs_l30_1499.onnx` | abe78d556503 | the only round 8 run at most 2 of 20 falls in both mu 0.2 bursts (1 and 1; rcs_l45 1 and 4, rcs_w30 2 and 7, rcn030 8 and 12). Criteria: the fewest falls while walking and after stopping at mu 0.2 / 0.15, and no worse than rcn030 at mu 1.0 / 0.5 and under the servo-noise conditions |
-| X2 kneel | kneel_rj `rj_s3` @ 2750 (`kneel_rj/2026-11-29_02-33-10_rj_s3`) | `cmu/pick_rise/refine/models/rj_s3_2750.onnx` | a45c99dd58f4 | the most held in robot_kneel_check (0.39 of 200); **fails the gate** (below 0.50), so it stays held back. Criteria: the most held in robot_kneel_check, among those that pass the gate |
+| X1 walker | round 8 `rcs_l30` @ 1499 (`walk_step_r8/2026-11-28_21-00-56_rcs_l30`) | `cmu/step/models/rcs_l30_w918.onnx` (= round8/rcs_l30_1499) | abe78d5565039e77 | the only round 8 run at most 2 of 20 falls in both mu 0.2 bursts (1 and 1; rcs_l45 1 and 4, rcs_w30 2 and 7, rcn030 8 and 12). Criteria: the fewest falls while walking and after stopping at mu 0.2 / 0.15, and no worse than rcn030 at mu 1.0 / 0.5 and under the servo-noise conditions |
+| X2 kneel | kneel_rj `rj_s4` @ 4496 (`kneel_rj/2026-11-29_12-48-12_rj_s4`, resumed at 3500) | `cmu/step/models/kneel_rj_s4_4496.onnx` | f2e9425677f06cdf | passes at the moved window: 0.75 of 40 / 0.74 of 200, 0 falls (rj_s3 @ 2750, chosen first, held 0.39 at 9.45 cm and failed). Criteria: the most held in robot_kneel_check, among those that pass the gate |
 
 ## X1: the walk on three floors
 
@@ -157,3 +157,25 @@ The window can't be centred at 7.5 +- 1.2: the standing head's lowest look sees 
 so a ball under 7 cm is out of the picture and seepick steps back. Proposed: `KNEEL_X = 0.0785`,
 `KNEEL_WIN_X = (-0.0085, 0.0085)`. Set in `pickrise.py` on Michael's OK (2026-11-29), not installed; next a P1 dry run on the robot (the "would pick at
 dx .. cm" line against a ruler) to show the creeps can stop the ball in 7.0-8.7 cm.
+
+### Full gates at the moved window (2026-11-29 night, SIM ONLY)
+
+`gates_20261128.sh rcs_l30_1499 rj_s4_4496` (robot_kneel_check now defaults to KNEEL_X 7.85 cm), results in
+`results/gates/rcs_l30_1499__rj_s4_4496/`:
+
+| gate | result | verdict |
+|---|---|---|
+| X1 floors | mu 0.2 bursts 1 and 1 of 20 falls (rcn030 8, 12); mu 1.0 / 0.5 none | pass |
+| X1 servo noise | clean / SN1-3 no falls for either; bare floor 0 (rcn030 2); worst_sn2 25 / 24 of 40, **124 / 132 of 200** | pass |
+| X2 robot_kneel_check | 0.75 held of 40, 0 falls (rcn030 in stand61) | pass |
+| X3 robot_kneel_check | 0.725 held of 40, 0 falls (rcs_l30 in stand61) | pass |
+| X2 e2e.py (reported) | success 0.565, falls 4.8 %; held once handed over 0.77 | |
+| X3 e2e.py (reported) | success **0.41**, falls 5.2 %; held once handed over 0.79 | |
+
+X3's e2e drop is the walk-up, not the kneel: the step-look refuses 0.32 of runs (rcn030 0.16), mostly with the ball
+36-41 deg to the side (rcs_l30 drifts sideways more), and its bursts are about 25 % shorter.
+
+arms.json (2026-11-29): `kneel` is now rj_s4_4496 with gate PASS (fa_s4 recorded under `replaces`); rcs_l30_w918 is
+added with rcn030's robot burst table. Both walkers (rcn030, rcs_l30) still FAIL the old deploy-gate diagnostic
+(forward-lean tilt, distance against walk61) and need Michael's `waived_by` before step.sh will run either; until
+then only walk61 is armed. Nothing installed.

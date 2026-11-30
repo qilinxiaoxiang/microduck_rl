@@ -69,7 +69,8 @@ def main():
     p.add_argument("--kneel", required=True)
     p.add_argument("--n", type=int, default=40)
     p.add_argument("--walk", default=str(WALK), help="walker in the walk61 and stand61 slots")
-    p.add_argument("--dx", type=float, default=0.0945, help="m ahead of the foot-frame origin (e2e: the kneel's grid)")
+    p.add_argument("--dx", type=float, default=0.0785,
+                   help="m ahead of the foot-frame origin: pickrise.KNEEL_X (0.0945, fa_s4's spot, until 2026-11-29)")
     p.add_argument("--spread", type=float, default=1.0, help="cm, uniform on both axes")
     p.add_argument("--servo-noise", type=int, default=1)
     p.add_argument("--gaze-s", type=float, default=1.0)

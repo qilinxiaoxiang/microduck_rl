@@ -91,6 +91,7 @@ def summary(rows):
 
 
 def main():
+    global TS, SEEDS
     ap = argparse.ArgumentParser()
     ap.add_argument("--policy", action="append", required=True, metavar="NAME=ONNX")
     ap.add_argument("--both-slots", action="store_true", help="non-walk61 policies fill stand61's slot too")
@@ -98,9 +99,10 @@ def main():
     ap.add_argument("--workers", type=int, default=22)
     ap.add_argument("--out", default=None)
     ap.add_argument("--quick", action="store_true", help="one seed, one burst (smoke test)")
+    ap.add_argument("--seeds", type=int, default=len(SEEDS), help="seeds per condition and duration")
     a = ap.parse_args()
     conds = a.conditions.split(",")
-    global TS, SEEDS
+    SEEDS = range(a.seeds)
     if a.quick:
         TS, SEEDS = (1.0, 8.0), range(1)
     with tempfile.TemporaryDirectory() as tmp:
