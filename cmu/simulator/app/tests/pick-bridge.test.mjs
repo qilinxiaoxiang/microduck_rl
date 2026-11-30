@@ -33,6 +33,14 @@ if "--dry-run" in sys.argv:
     print("dry run, nothing written or started")
     print("PICKRUN_RESULT " + json.dumps({"result": "dry-run", "plan": ["x"], "results": "/r/results.jsonl"}))
     sys.exit(0)
+if "Archive" in note:
+    print('PICKRUN_RECORDED {"result":"叼住", "jaw_deg":10.5}', flush=True)
+    time.sleep(0.7)
+    sys.stdout.write("PICKRUN_ARCH"); sys.stdout.flush(); time.sleep(0.1)
+    print('IVING {"result":"摔倒", "max_tilt_after_handback_deg":34}', flush=True)
+    time.sleep(1.0)
+    print('PICKRUN_RESULT {"result":"摔倒", "record":"/r/archive-record"}', flush=True)
+    sys.exit(0)
 if "Broken" in note:
     print("A7Z unreachable", file=sys.stderr); sys.exit(1)
 time.sleep(30 if "Slow" in note else 1.5)
@@ -145,6 +153,20 @@ a = await post("/api/a7z/pick?wait=1", {client: B, dry_run: true});
 assert.equal(a.pick.state, "done");
 assert.equal(a.pick.line, "Pick: dry run (nothing moved)");
 assert.match(readFileSync(runs, "utf8").trim().split("\n").at(-1), /^--dry-run$/);
+
+// The saved bite record may be corrected by post-handback motion. Release only once that check finishes.
+const earlier = post("/api/a7z/pick?wait=1", {client: {id: "a", name: "Archive"}});
+await until(() => seen.some(p => p.summary?.jaw_deg === 10.5 && p.state === "running"), "held record streams before saving");
+assert.equal((await post("/api/a7z/pick", {client: A})).status, 409);
+await until(() => seen.some(p => p.state === "archiving" && p.result === "摔倒"), "fall correction reaches the phone");
+const newer = await post("/api/a7z/pick", {client: A});
+assert.equal(newer.status, 200);
+assert.equal(newer.pick.state, "running");
+const firstDone = await earlier;
+assert.equal(firstDone.pick.state, "done");
+assert.equal(firstDone.pick.record, "/r/archive-record");
+assert.equal((await get("/api/a7z/pick")).pick.started, newer.pick.started, "older archive cannot overwrite subsequent pick");
+await until(async () => (await get("/api/a7z/pick")).pick.state === "done", "second pick ends");
 
 assert.equal(pickLine({result: "摔倒", why: "x"}), "Pick: fell · reason: x");
 assert.equal(pickLine({result: "没开始", why: "舵机没上力", why_en: "servo torque is off"}), "Pick: not started · reason: servo torque is off");

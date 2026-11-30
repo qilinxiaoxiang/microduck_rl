@@ -86,6 +86,7 @@ export function pickLine(e) {
   if (e.why_en) parts.push(`reason: ${e.why_en}`);
   else if (e.why && !/[㐀-鿿]/.test(e.why)) parts.push(`reason: ${e.why}`);
   else if (e.why) parts.push("reason: see the run record");
+  if (e.archive_error) parts.push("camera records incomplete");
   return parts.join(" · ");
 }
 const SSH_OPTS = ["-T","-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=2"];
@@ -484,10 +485,10 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
       });
 
       // ── Ball pick: pickrun.py on this machine, one at a time ──
-      let pick = null, pickProc = null, pickWaiters = [];
+      let pick = null, pickProc = null;
       const picking = () => pick?.state === "running" || pick?.state === "stopping";
       const pickView = () => pick && {...pick, tail: undefined};
-      const showPick = patch => { pick = {...pick, ...patch}; send({pick: pickView()}); };
+      const showPick = patch => { Object.assign(pick, patch); send({pick: pickView()}); };
       const isStop = r => r?.op === "set" && r.cmd && (["monitor", "off"].includes(r.cmd.mode)
         || (r.stop === true && r.cmd.mode === "walk" && !r.cmd.vx && !r.cmd.vy && !r.cmd.vtheta));
       // the page's normal stop for the mode the brain reports: zero walk marked stop in walk mode, else monitor (hold pose)
@@ -500,6 +501,7 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
         showPick({state: "stopping", line: `Stopping the pick (${why})…`});
         try { process.kill(-proc.pid, "SIGTERM"); } catch { proc.kill("SIGTERM"); }
         // pick_map runs on the A7Z under ssh without a terminal: killing the local ssh does not end it there
+        if (pick.dry_run) return done();  // read-only probe never started pick_map
         const k = spawn("ssh", [...SSH_OPTS, host, "pkill -f pick_map.py; true"], {stdio: "ignore"});
         const t = setTimeout(() => k.kill(), 6000);
         k.on("error", () => {});
@@ -509,35 +511,63 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
         const args = [pickScript, ...(dryRun ? ["--dry-run"] : ["--note", note])];
         const proc = spawn(pickPython, args, {stdio: ["ignore", "pipe", "pipe"], detached: true});
         pickProc = proc;
-        pick = {state: "running", started: Date.now() / 1000, by: client.name ?? null, dry_run: dryRun,
+        const run = {state: "running", started: Date.now() / 1000, by: client.name ?? null, dry_run: dryRun,
           line: dryRun ? "Pick dry run: reading the robot state…" : "Picking… (Stop or Torque off ends it)"};
+        pick = run;
         send({pick: pickView()});
-        let out = "", err = "";
-        proc.stdout.on("data", d => { out = (out + d).slice(-20000); });
-        proc.stderr.on("data", d => { err = (err + d).slice(-2000); });
-        const renew = setInterval(() => command({op: "claim", client}).catch(() => {}), PICK_RENEW_S * 1000);
+        let out = "", err = "", partial = "", finished = false;
+        const renew = dryRun ? null : setInterval(() => command({op: "claim", client}).catch(() => {}), PICK_RENEW_S * 1000);
         const timeout = setTimeout(async () => {
-          await killPick(`no result after ${PICK_TIMEOUT_S} s`);
-          command(normalStop()).catch(() => {});
-        }, PICK_TIMEOUT_S * 1000);
-        const finish = code => {
           if (pickProc !== proc) return;
-          pickProc = null; clearInterval(renew); clearTimeout(timeout);
-          const lines = out.split("\n"), tail = lines.filter(l => l && !l.startsWith("PICKRUN_RESULT ")).slice(-25).join("\n");
-          let e = null;
-          const last = lines.reverse().find(l => l.startsWith("PICKRUN_RESULT "));
-          try { e = last && JSON.parse(last.slice(15)); } catch { /* reported as failed below */ }
-          const errLine = err.trim().split("\n").filter(l => !/Pseudo-terminal/.test(l)).pop();
-          if (pick.ended_by) pick = {...pick, state: "stopped", line: `Pick stopped: ${pick.ended_by}; the robot got the stop`};
-          else if (e) pick = {...pick, state: "done", line: pickLine(e)};
-          else pick = {...pick, state: "failed", line: `Pick failed: ${errLine || `pickrun exit code ${code}`}`};
-          pick = {...pick, ended: Date.now() / 1000, code, result: e?.result ?? null, summary: e,
-            record: e?.record ?? null, results: e?.results ?? null, tail: [tail, err.trim()].filter(Boolean).join("\n")};
-          send({pick: pickView()});
-          for (const w of pickWaiters.splice(0)) w();
+          await killPick(`no result after ${PICK_TIMEOUT_S} s`);
+          if (pick === run && !dryRun) command(normalStop()).catch(() => {});
+        }, PICK_TIMEOUT_S * 1000);
+        const release = () => {
+          clearInterval(renew);
+          clearTimeout(timeout);
+          if (pickProc === proc) pickProc = null;
         };
-        proc.on("error", e => { err += `\npickrun.py failed to start: ${e.message}`; finish(null); });
-        proc.on("close", finish);
+        proc.stdout.setEncoding("utf8");
+        proc.stdout.on("data", chunk => {
+          out = (out + chunk).slice(-20000);
+          const lines = (partial + chunk).split("\n");
+          partial = lines.pop().slice(-20000);
+          for (const line of lines) {
+            if (pick !== run || run.state !== "running") continue;
+            const archiving = line.startsWith("PICKRUN_ARCHIVING ");
+            if (!archiving && !line.startsWith("PICKRUN_RECORDED ")) continue;
+            let e;
+            try { e = JSON.parse(line.slice(line.indexOf(" ") + 1)); } catch { continue; }
+            if (!e || typeof e.result !== "string") continue;
+            if (archiving) release();
+            showPick({state: archiving ? "archiving" : "running", result: e.result, summary: e,
+              recorded_at: run.recorded_at ?? Date.now() / 1000, ...(archiving ? {controls_released_at: Date.now() / 1000} : {}),
+              line: pickLine(e) + (archiving ? " · saving records" : " · checking post-pick telemetry")});
+          }
+        });
+        proc.stderr.on("data", d => { err = (err + d).slice(-2000); });
+        return new Promise(resolve => {
+          const finish = code => {
+            if (finished) return;
+            finished = true;
+            release();
+            const lines = out.split("\n"), tail = lines.filter(l => l && !l.startsWith("PICKRUN_")).slice(-25).join("\n");
+            let e = null;
+            const last = lines.reverse().find(l => l.startsWith("PICKRUN_RESULT "));
+            try { e = last && JSON.parse(last.slice(15)); } catch { /* reported as failed below */ }
+            const errLine = err.trim().split("\n").filter(l => !/Pseudo-terminal/.test(l)).pop();
+            if (run.ended_by) Object.assign(run, {state: "stopped", line: `Pick stopped: ${run.ended_by}; the robot got the stop`});
+            else if (e) Object.assign(run, {state: "done", line: pickLine(e)});
+            else if (run.state === "archiving") Object.assign(run, {state: "failed", line: pickLine(run.summary) + " · record saving failed"});
+            else Object.assign(run, {state: "failed", line: `Pick failed: ${errLine || `pickrun exit code ${code}`}`});
+            Object.assign(run, {ended: Date.now() / 1000, code, result: e?.result ?? run.result ?? null,
+              summary: e ?? run.summary ?? null, record: e?.record ?? null, results: e?.results ?? null, tail: [tail, err.trim()].filter(Boolean).join("\n")});
+            if (pick === run) send({pick: pickView()});
+            resolve(run);
+          };
+          proc.on("error", e => { err += `\npickrun.py failed to start: ${e.message}`; finish(null); });
+          proc.on("close", finish);
+        });
       }
       server.middlewares.use("/api/a7z/pick", (req, res) => {
         const reply = (status, answer) => { res.writeHead(status, {"Content-Type": "application/json", "Cache-Control": "no-store"}); res.end(JSON.stringify(answer)); };
@@ -561,10 +591,9 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
             showDriver(claim.driver);
             if (picking()) return reply(409, {ok: false, running: true, error: "A pick is already running", pick: pickView()});
           }
-          startPick(r.client, dryRun, `phone remote (${String(r.client.name ?? "").slice(0, 40)})`);
+          const completion = startPick(r.client, dryRun, `phone remote (${String(r.client.name ?? "").slice(0, 40)})`);
           const wait = new URL(req.originalUrl ?? req.url, "http://x").searchParams.get("wait") === "1";
-          if (wait) await new Promise(done => pickWaiters.push(done));
-          reply(200, {ok: true, pick});
+          reply(200, {ok: true, pick: wait ? await completion : pick});
         });
       });
 
