@@ -159,3 +159,29 @@ def test_the_kneel_comes_from_what_the_brain_loaded(tmp_path):
     assert k is None and "k1" in why
     (tmp_path / "b.meta.jsonl").write_text(json.dumps(dict(model_sha={"walk61.onnx": "w"})) + "\n")
     assert "has no" in pr.load_kneel(str(log), str(arms))[1]
+
+
+def body_moves(duck):
+    """Every walk command that steps or turns the body (a zero walk, the head-only stand, is not one)."""
+    return [c for _, c in duck.sent if c.get("mode") == "walk" and (c.get("vx") or c.get("vy") or c.get("vtheta"))]
+
+
+@pytest.mark.parametrize("ball", [(pr.KNEEL_X, 0.0), (pr.KNEEL_X + 0.006, -0.008), pytest.param(
+    (pr.KNEEL_X - 0.004, 0.01), marks=pytest.mark.xfail(hasattr(sp, "ALT_COLORS"), strict=True, reason=(
+        "merged seepick (main's aim sweep): a ball 7.45 cm out, 1 cm left is not found in the fake camera, so the run "
+        "ends standing; the A7Z's pre-merge seepick kneels on it (2026-11-30)")))])
+def test_no_move_kneels_on_a_ball_in_the_window_without_a_step(ball):
+    # Michael 2026-11-30: the pick and rise alone, no walker motion: the head aims, the body never steps or turns
+    d = PickDuck(ball)
+    c = drive(d, make(d, kneel_only=True, no_move=True))
+    assert c.result["ok"], c.result
+    assert picks(d) and not body_moves(d) and not d.bursts
+    assert d.sent[-1][1] == sp.MONITOR
+
+
+@pytest.mark.parametrize("ball", [(0.12, 0.0), (0.066, 0.0), (pr.KNEEL_X, 0.03)])
+def test_no_move_ends_standing_when_the_ball_is_outside_the_window(ball):
+    d = PickDuck(ball)
+    c = drive(d, make(d, kneel_only=True, no_move=True))
+    assert not c.result["ok"] and not picks(d) and not body_moves(d)
+    assert any(w in c.result["why"] for w in ("no-move", "not seen", "not found", "kneel only")), c.result

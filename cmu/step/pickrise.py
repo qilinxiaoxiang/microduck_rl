@@ -39,6 +39,7 @@ KNEEL_X = 0.0785           # m ahead of the foot-frame origin: rj_s4 @ 4496 hold
 #                            held 0.74, 0.655 with +-1.5 cm of error (EXPERIMENTS-20261128.md, 2026-11-29)
 KNEEL_WIN_X = (-0.0085, 0.0085)   # m around KNEEL_X: not nearer than 7.0 cm, the lowest look's picture edge (seepick.NEAR_LOOK_R)
 KNEEL_WIN_Y = 0.015        # m: its grid spans +-1.5 cm sideways
+BODY_MOVES = ("back", "burst", "turning", "goto", "press")   # seepick's phases that step or turn the body
 NEAR_START = (0.06, 0.25)  # m: --kneel-only takes a ball this far ahead (the aim's lowest look sees 0.07-0.19)
 
 
@@ -70,12 +71,19 @@ def load_kneel(log_path, arms_file=sl.ARMS_FILE):
 
 class PickRise(sl.StepLook):
     def __init__(self, kin, latest_frame, state, state_at, send, detect, arm, kneel_only=False, hold_s=HOLD_S,
-                 dry=False, now=None, log=print):
+                 dry=False, now=None, log=print, no_move=False):
         super().__init__(kin, latest_frame, state, state_at, send, detect, arm, dry=False, now=now, log=log)
         self.t2, self.policy, self.hold_s, self.tries = True, POLICY, hold_s, 1
         self.demo_dry, self.kneel_only = dry, kneel_only
         self.stage = "kneel" if kneel_only else "walk"
         self.walk_result = None
+        self.no_move = no_move   # --no-move (Michael 2026-11-30): only the head aims; a ball outside the kneel window ends the run
+
+    def enter(self, phase, why=""):
+        if self.no_move and phase in BODY_MOVES:
+            self.finish(False, f"no-move: the ball is not inside the kneel window, would {phase} ({why})")
+            return
+        super().enter(phase, why)
 
     def p_start(self, st, now):
         if st.get("jaw_deg") is None:
@@ -136,10 +144,15 @@ def main():
     p.add_argument("--preflight", action="store_true", help="say which walk arm and kneel the brain runs and exit")
     p.add_argument("--dry", action="store_true", help="walk and aim, print the kneel it would start, no kneel")
     p.add_argument("--kneel-only", action="store_true", help="no walk: the ball already 8-15 cm ahead")
+    p.add_argument("--no-move", action="store_true",
+                   help="with --kneel-only: the body never steps or turns (no creep, turn or step back); the head aims, "
+                        "and a ball outside the kneel window ends the run standing")
     p.add_argument("--hold-s", type=float, default=HOLD_S)
     p.add_argument("--max-s", type=float, default=200.0)
     p.add_argument("--trace", default=os.path.expanduser(f"~/duck-logs/pickrise_{time.strftime('%m%d-%H%M%S')}.jsonl"))
     a = p.parse_args()
+    if a.no_move and not a.kneel_only:
+        p.error("--no-move goes with --kneel-only")
     if not 0 < a.hold_s <= sp.HOLD_MAX_S:
         p.error(f"--hold-s takes 0 to {sp.HOLD_MAX_S}")
     log_path = a.log or ap.find_log()
@@ -170,7 +183,7 @@ def main():
     detect = ball_detect.BallDetect(lo, hi, ap.MIN_AREA,
                                     learned=functools.partial(ball_detect.learned_target.detect, threads=2))
     send, cam = ap.send_file(a.cmd), ap.ShmCamera()
-    ctl = PickRise(DuckKin(), cam.latest, tail.latest, tail.at, send, detect, arm, kneel_only=a.kneel_only,
+    ctl = PickRise(DuckKin(), cam.latest, tail.latest, tail.at, send, detect, arm, kneel_only=a.kneel_only, no_move=a.no_move,
                    hold_s=a.hold_s, dry=a.dry, log=lambda s: print(s, flush=True))
     try:
         end = time.time() + a.max_s
