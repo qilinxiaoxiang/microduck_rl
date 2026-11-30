@@ -668,6 +668,8 @@ class SeePick:
             self.ev["first_lost_view_t"] = round(t - self.switched, 2)
         last = self.cam.step(self.k, t, vis, self.foot_xy(self.d.xpos[self.body]), self.obj["size"])
         self.holding_now = self.holding()
+        if self.a.sp_policy == "e2e":   # the end-to-end fetch: every delivered sighting reaches the policy (no freeze)
+            return {"mode": "seepick", "policy": "e2e", "object": dict(last), "_holding": self.holding_now}
         return {"mode": "seepick", "object": dict(last), "_holding": self.holding_now}
 
     def active(self, t):
@@ -864,6 +866,7 @@ class SeePick:
                    jaw=dict(kp=self.a.sp_jaw_kp, goal_current_ma=self.a.sp_jaw_current, cap_applied=not self.a.sp_no_cap,
                             beak_priority=bool(self.a.sp_beak_priority), close_on_contact=bool(self.a.sp_close_on_contact),
                             beak_mu=self.a.sp_beak_mu, **self.model_report),
+                   policy=self.a.sp_policy or ("seepickpix" if self.a.sp_pix else "seepick"),
                    switched_at=self.switched, handback_at=self.done_t,
                    handback_from_switch_s=None if self.done_t is None or self.switched is None else round(self.done_t - self.switched, 2),
                    events=self.ev, jaw_cap=self.cap, at_handback=self.state.get("handback"))
@@ -1055,7 +1058,7 @@ def resolve_model(args):
 
 def run(args):
     zero = {k: float(v) for k, v in args.zero}
-    c0 = cfg(0.0 if args.model == "stock" else 0.09, model=args.model, kp=200, voltage=args.volt)
+    c0 = cfg(0.09, model=args.model, kp=200, voltage=args.volt)
     # sliding friction of the floor and of every geom on both foot bodies: all geoms share priority 0, so MuJoCo takes
     # the larger of the two and the foot-floor contact gets exactly this value (1.0 is the model's own)
     c0["friction"] = args.floor_mu
@@ -1233,7 +1236,8 @@ def run(args):
         # walk_wired.SP_DONE_PHASE, then walk mode at zero command (stand61) for --sp-after s
         sp = SeePick(m, d, args, sp_obj, sp_rng, sp_model)
         args.vx = 0.0
-        T = max(T, args.sp_at + walk_brain.SP_PERIOD * SP_DONE_PHASE / (1.0 - args.drop) + 0.3 + args.sp_after)
+        period = walk_brain.E2E_PERIOD if args.sp_policy == "e2e" else walk_brain.SP_PERIOD
+        T = max(T, args.sp_at + period * SP_DONE_PHASE / (1.0 - args.drop) + 0.3 + args.sp_after)
     sp_trace = SpTrace(brain, args.sp_trace, "seepickpix" if args.sp_pix else "seepick") if args.sp_trace and sp is not None else None
     mouth = m.site("mouth_tip").id
     feet = [m.geom(g).id for g in ("left_foot_collision", "right_foot_collision")]
@@ -1864,9 +1868,8 @@ def main():
                          "model config's current_limit (1.47 A today). The robot's factory XL330 limit is 1.75 A "
                          "(CURRENT-STATE.json leg_torque_limit). The row then reports the walk-window share of steps "
                          "where the current limiter binds, per leg group (clamp_share)")
-    ap.add_argument("--model", choices=("v19", "asbuilt", "stock"), default="v19",
-                    help="mass model: v19 (default; the CMU robot as built 2026-10-14), asbuilt (2026-10-15, D-007 bench backpack) or "
-                         "stock (Pollen's official MJCF with no CMU mass manifest and no battery removal: the body upstream trains on)")
+    ap.add_argument("--model", choices=("v19", "asbuilt"), default="v19",
+                    help="mass model: v19 (default) or asbuilt (2026-10-15, D-007 bench backpack)")
     ap.add_argument("--manifest", default=None,
                     help="signed-part mass manifest instead of the model's own; 'current' = microduck_rl/cmu/model/current.json, "
                          "the robot as it is now (any other model needs --historical-model)")
@@ -2042,6 +2045,10 @@ def main():
                     help="MuJoCo impratio (the as-built MJCF compiles 1; the training env runs 10, its sticky friction: "
                          "microduck_ground_grasp_env_cfg, a pinched block creeps out of the wedge at pyramidal / 1)")
     sp.add_argument("--sp-pix", action="store_true", help="T2: the object as the tracker's picture box (seepickpix61.onnx in --models)")
+    sp.add_argument("--sp-policy", choices=("e2e",), default=None,
+                    help="e2e: the end-to-end fetch (e2e61.onnx in --models, 15 outputs, jaw from output 14; walk_brain "
+                         "E2E_* note): the command names it, every sighting reaches it, the hand-back at 8 s; place the "
+                         "ball with --sp-offset from SP_LANDING_XY (e.g. 0.10 0 = 18.7 cm ahead)")
     sp.add_argument("--sp-bit-off", type=float, default=None, help="phase from which the policy reads holding 0 (trial)")
     sp.add_argument("--sp-aim-yaw", action="store_true", help="T2: send yaw_off = dy / 0.060 rad, as seepick.py does")
     sp.add_argument("--sp-rise-old", type=float, default=None, help="phase from which seepick61 finishes T2's rise once holding (default walk_brain.SP_RISE_OLD_PHASE; 2 = never)")

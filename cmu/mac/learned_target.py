@@ -147,12 +147,13 @@ def candidates(frame_bgr, model=None, conf=CONF, prompts=PROMPTS, iou=IOU, threa
 
 
 def detect(frame_bgr, model=None, conf=CONF, min_area=MIN_AREA, mask=False, accept=None, prompts=PROMPTS,
-           max_side=MAX_SIDE, threads=THREADS):
+           max_side=MAX_SIDE, threads=THREADS, cands=None):
     """Best-scoring box; accept(x, y, w, h) -> bool, when given, skips boxes it rejects (e.g. above the horizon),
     exactly as orange_target.detect does. Returns None when no box passes."""
     fh, fw = frame_bgr.shape[:2]
-    cands = [c for c in candidates(frame_bgr, model, conf, prompts, threads=threads)
-             if c["bbox"][2] * c["bbox"][3] >= min_area
+    # cands: candidates() already run on this frame (any lower conf), so a caller that logs them pays one pass
+    cands = [c for c in (cands if cands is not None else candidates(frame_bgr, model, conf, prompts, threads=threads))
+             if c["score"] >= conf and c["bbox"][2] * c["bbox"][3] >= min_area
              and c["bbox"][2] <= max_side * fw and c["bbox"][3] <= max_side * fh]
     for c in cands:
         x, y, w, h = c["bbox"]

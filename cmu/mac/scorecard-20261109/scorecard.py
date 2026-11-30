@@ -253,6 +253,38 @@ AUTO_MAX_S = 30.0  # a replay covers at most this much of an action (the last 30
 MODEL_BY_DATE = [("2026-11-02", "battery-20261104"), ("0000-00-00", None)]
 
 
+AUTO_KEYS = ("t", "gb", "mode", "gyro_body", "action", "cmd", "battery_dv", "fresh")  # what auto()'s metrics read
+
+
+def _stream(path):
+    op = gzip.open if path.endswith(".gz") else open
+    with op(path, "rt") as f:
+        for line in f:
+            if line.strip():
+                r = json.loads(line)
+                yield {k: r[k] for k in AUTO_KEYS if k in r}
+
+
+def auto_window(path, e):
+    """(rows, t0, t1) of an episode's replay window, streamed: only rows inside [t0, t1] and only the keys the metrics
+    read are kept. 2026-11-28: auto() parsed every one of 1966 replayable trajectories whole (1 GB of gz, up to 412 MB
+    and 227780 rows per stand episode) and held all of them until the end; the process reached 31 GB and stalled the
+    Mac mini in swap. The window is the one auto() always used, so the card's numbers do not change."""
+    t0, t1 = e["t_start"], e["t_end"]
+    if e["outcome"] == "fell":
+        fall = next((r["t"] for r in _stream(path) if r.get("gb") and r["t"] >= t0 and tilt_deg(r["gb"]) > FALL_DEG), t1 + 1.0)
+        t0, t1 = max(t0, fall - AUTO_MAX_S), fall + 1.0
+    else:
+        t1 = min(t1, t0 + AUTO_MAX_S)
+    rows = []
+    for r in _stream(path):
+        if r["t"] > t1:
+            break  # the window ends here (2026-11-28, all 1966 trajectories: no row after this point fell back inside it)
+        if t0 <= r["t"] <= t1:
+            rows.append(r)
+    return rows, t0, t1
+
+
 def manifest_for(day):
     for d, name in MODEL_BY_DATE:
         if day >= d:
@@ -271,18 +303,10 @@ def auto(episodes_path, data, n_jobs):
     for e in eps:
         if not e.get("replayable"):
             continue
-        rows = rows_of(os.path.join(data, e["trajectory"]))
-        if not rows:
-            continue
         # the robot's outcome is the ledger's: each fall is charged to one action (run_ledger.py charge_falls), so a
         # replay window never runs past the action's end into the next one's fall (before 2026-11-10 it ran 1 s past
         # and 4 of 12 falls were counted twice)
-        t0, t1 = e["t_start"], e["t_end"]
-        if e["outcome"] == "fell":
-            fall = next((r["t"] for r in rows if r.get("gb") and r["t"] >= t0 and tilt_deg(r["gb"]) > FALL_DEG), t1 + 1.0)
-            t0, t1 = max(t0, fall - AUTO_MAX_S), fall + 1.0
-        else:
-            t1 = min(t1, t0 + AUTO_MAX_S)
+        rows, t0, t1 = auto_window(os.path.join(data, e["trajectory"]), e)
         replay = replay_of(rows, t0, t1)
         if not replay:
             continue
@@ -298,7 +322,9 @@ def auto(episodes_path, data, n_jobs):
         rp = os.path.join(out_dir, f"{e['id']}.{key}.replay.json")
         json.dump(replay, open(rp, "w"))
         args += ["--cmd-replay", rp]
-        plans[e["id"]] = dict(e=e, rows=rows, t0=t0, t1=t1, model=man, key=key, argv=list(args))
+        # only the robot's metrics are kept, never the rows (all rows of all actions reached 31 GB, 2026-11-28)
+        plans[e["id"]] = dict(e=e, real=metrics(rows, t0, t1, True), t0=t0, t1=t1, model=man, key=key, argv=list(args))
+        del rows
         for seed in SEEDS:
             tl = os.path.join(out_dir, f"{e['id']}.{key}.seed{seed}.ticks.jsonl")
             # a killed run leaves no .out; a crashed one (exit != 0) is rerun, never cached (2026-11-12: two
@@ -322,7 +348,7 @@ def auto(episodes_path, data, n_jobs):
             failed = [j for j, code in zip(jobs, ex.map(one, jobs)) if code != 0]
     results = []
     for cid, pl in plans.items():
-        real = metrics(pl["rows"], pl["t0"], pl["t1"], True)
+        real = pl["real"]
         robot = "fell" if pl["e"]["outcome"] == "fell" else "up"
         sims = []
         for seed in SEEDS:

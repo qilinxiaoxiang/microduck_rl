@@ -97,6 +97,15 @@ from compensation import compensate  # noqa: E402
 
 KP_RL = 200  # the 61-input policies were validated at 5 V with KP 200 (stand mode keeps KP_DEFAULT)
 MAX_AGE = 0.040  # compensation and the policy were validated up to 40 ms sample age; older state holds the goal
+# IMU stall (FAULTS.json imu-bno085-stall-1p9s, 2026-11-22: the BNO085 went silent for 1.9-11 s, the policy resumed at
+# once from its pre-stall action history and walk command, and a control-file stand switch 3 ticks later dropped the
+# robot). Over IMU_STALE_S without a valid sample a policy mode is blind: its walk command is zero and the policy step
+# is skipped (goals held). It runs again only after IMU_RESUME_S of valid samples, from a zero action history, a fresh
+# recurrent state and a new heading reference (a BNO reset restarts the yaw). For IMU_STAND_HOLDOFF_S after that the
+# walk command stays zero and a switch to open-loop stand is held back (walk at zero command instead).
+IMU_STALE_S = 0.060
+IMU_RESUME_S = 0.10
+IMU_STAND_HOLDOFF_S = 1.0
 # Ground pick (groundpick61.onnx = Pollen alpha_ground_pick.onnx, sha ffbf5109...): the same 61-input layout, but the
 # 3 command slots carry a phase, [cos 2*pi*phi, sin 2*pi*phi, 0], and the head/body slots stay zero
 # (mjlab_microduck microduck_ground_pick_env_cfg.py, GroundPickPhaseCommand). phi runs 0 -> 1 over GP_PERIOD s:
@@ -127,6 +136,37 @@ SP_YAW_OFF_PHASES = (0.05, 0.25, 0.44, 0.55)
 SP_JAW_OPEN_DEG = 22.0
 SP_JAW_REST_DEG = 2.0
 SP_JAW = dict(open_start=0.02, open_end=0.10, close_start=0.34, close_end=0.40)
+SP_JAW_E15_ADVANCE_S = 0.12
+SP_JAW_E15_Q_SHA256 = "3eb59064d044d5faad14051f04e7002dd1ae6e9d7cb4abe3875b42c04dff9346"
+
+
+# End-to-end fetch (battery-walk line E, stages E1/E0R; microduck_rl-e2e cmu_e2e_fetch_env_cfg.py, task
+# Mjlab-E2EFetch-FromWalker-MicroDuck-CMU-Current-Robot): one policy walks or shuffles from a ball 12-25 cm ahead up to
+# it and bites. It runs in seepick mode only when the command names it ({"mode": "seepick", "policy": "e2e", "object":
+# {"x", "y", "size", "t"}}) and the policy set holds e2e61.onnx; without both nothing below runs. Its 61 inputs are the
+# walker's with the command (48-50) and head (51-54) slots zero and the ball in body slots 55-60 as seepick61 reads them
+# (seepick_body); the object is updated by every sighting (no freeze), its age is now minus the capture time, capped at
+# SP_AGE_MAX. 15 outputs: 0..13 the joints as the walker's, 14 the jaw: target = closed + clamp(a, 0, 1) x (open -
+# closed) in the training mouth's radians (E2EJawAction), sent to jaw_ctl as degrees from closed; at or under
+# SP_JAW_REST_DEG it is "grip" (the current-limited squeeze that seepick's close uses, and the only state in which
+# jaw_ctl reports holding) once the jaw has opened in this pick, else SP_JAW_REST_DEG. The phase clock is not an input:
+# it only times the hand-back (walk_wired SP_DONE_PHASE) at the training episode's end, E2E_EPISODE_S.
+E2E_SLOT = "e2e"
+E2E_OUTPUTS = 15
+E2E_JAW_INDEX = 14
+E2E_EPISODE_S = 8.0
+E2E_PERIOD = E2E_EPISODE_S / 0.9  # walk_wired.SP_DONE_PHASE 0.9 (asserted there): the hand-back at 8.0 s
+E2E_JAW_CLOSED_RAD = -0.0873  # E2EJawAction closed_rad (the ground-grasp mouth)
+E2E_JAW_OPEN_RAD = 0.386      # its open_rad (static grasp STATIC_JAW_RAD, 22 deg); training scales it x 0.9-1.05
+
+
+def e2e_jaw(a, opened):
+    """(jaw goal for walk_wired, opened) from the policy's jaw output a: degrees from closed, or "grip"."""
+    f = min(1.0, max(0.0, float(a)))
+    deg = math.degrees(E2E_JAW_CLOSED_RAD + f * (E2E_JAW_OPEN_RAD - E2E_JAW_CLOSED_RAD))
+    if deg > SP_JAW_REST_DEG:
+        return deg, True
+    return ("grip" if opened else SP_JAW_REST_DEG), opened
 
 
 def seepick_jaw(phase):
@@ -137,12 +177,44 @@ def seepick_jaw(phase):
     o = min(1.0, max(0.0, (phase - t["open_start"]) / (t["open_end"] - t["open_start"])))
     c = min(1.0, max(0.0, (phase - t["close_start"]) / (t["close_end"] - t["close_start"])))
     return max(SP_JAW_REST_DEG, SP_JAW_OPEN_DEG * o * (1.0 - c))
+
+
+def seepick_e15_jaw(phase, native_goal):
+    """Frozen E15 close advance on the logged phase grid, preserving native opening."""
+    shift = SP_JAW_E15_ADVANCE_S / SP_PERIOD
+    if phase < SP_JAW["close_start"] - shift:
+        return native_goal
+    return seepick_jaw(phase + shift)
+
+
+def seepick_e15_enabled(models):
+    """Only the exact frozen Q slot can opt in to the 120 ms schedule."""
+    choice = os.environ.get("MICRODUCK_SEEPICK_JAW_TIMING", "incumbent")
+    if choice == "incumbent":
+        return False
+    if choice != "e15":
+        raise ValueError("MICRODUCK_SEEPICK_JAW_TIMING must be incumbent or e15")
+    with open(os.path.join(models, "seepick61.onnx"), "rb") as graph:
+        if hashlib.sha256(graph.read()).hexdigest() != SP_JAW_E15_Q_SHA256:
+            raise ValueError("E15 timing requires the exact qualified Q seepick61.onnx")
+    return True
+
+
 # Head pose command (walk61/stand61 = Pollen BEST_alpha_walking/BEST_alpha_stand, command_names twist,head_pose,
 # body_pose): slots 55..58 are the wanted neck_pitch, head_pitch, head_yaw, head_roll as deltas from the default pose,
 # trained up to +-1.10, +-1.10, +-1.40, +-0.31 rad (velocity env head_pose_range curriculum). Pollen's runtime and
 # simulator smooth the target with an EMA of 0.2 per 50 Hz tick (microduck-simulator game.js HEAD_ALPHA).
 HEAD_JOINTS = ("neck_pitch", "head_pitch", "head_yaw", "head_roll")
 HEAD_RANGE = (1.10, 1.10, 1.40, 0.31)
+# Head command bias for the policies only, {"joint": rad} in ~/duck-head-cmd-bias.json (no file = none), added to every
+# policy head command before the clip; the fixed stand and the joint zeros are untouched. 2026-11-29: under a zero head
+# command bw-t2-trim2b holds the head-yaw goal at -0.091 rad (head 5 deg right) while the fixed stand faces straight;
+# Shawn saw the walking head straight with the remote's head_yaw 0.1 (goal 0.002), so the file holds head_yaw 0.1.
+try:
+    HEAD_CMD_BIAS = {k: float(v) for k, v in json.load(open(os.path.expanduser("~/duck-head-cmd-bias.json"))).items()
+                     if k in HEAD_JOINTS}
+except (OSError, ValueError, AttributeError, TypeError):
+    HEAD_CMD_BIAS = {}
 HEAD_ALPHA = 0.2
 # One-shot kick (kick_left61/kick_right61 = Pollen ball_kick_left/right.onnx): robotd runs a kick skill for a fixed
 # 0.5 s window with an all-zero command, head and body slots zero-padded, then hands straight back; the browser
@@ -325,6 +397,11 @@ NAMES = [ID_TO_NAME[i] for i in IDS]
 
 sys.path.insert(0, os.path.join(HERE, "..", "pi"))
 from stand_pose import NEUTRAL_POSE as NEUTRAL, STAND_POSE as STAND  # noqa: E402  (same pose as pi/stand.py)
+from stand_pose import STAND_BODY, STAND_HEAD_RAMP_S, STAND_LEG_KP, STAND_LEG_RAMP_S  # noqa: E402
+STAND_RAMP_S = {n: STAND_LEG_RAMP_S if n.startswith(("left_", "right_")) else STAND_HEAD_RAMP_S for n in NAMES}
+# stand-mode P gain: legs STAND_LEG_KP for the body (stand_pose.py), head and neck KP_DEFAULT; one int when they agree
+STAND_KP = KP_DEFAULT if STAND_LEG_KP == KP_DEFAULT else \
+    {n: STAND_LEG_KP if n.startswith(("left_", "right_")) else KP_DEFAULT for n in NAMES}
 from joint_signs import MOTOR_OFFSET as OFFSET, MOTOR_SIGN as SIGN  # noqa: E402  (same signs as pi/stand.py)
 # Measured 2026-10-14 by tilting the held robot: forward tilt read as body +y and left tilt as body -x with the
 # community IMU_MOUNT_QUAT, i.e. this BNO085 is turned 90 deg about the robot's vertical axis. MOUNT_FIX maps this
@@ -403,6 +480,13 @@ BREAKAWAY_STUCK_TICKS = 0.5  # moved less than this per tick toward the goal cou
 BREAKAWAY_JOINTS = frozenset(n for n in NAMES if "hip" in n or "knee" in n or "ankle" in n)
 
 
+# WALKFWD (Shawn 2026-11-30: "forward还是用S3 转向和后退用新种子"): with walkfwd61.onnx in the models directory, forward
+# commands run it and backward / in-place turns run walk61. TB2 a1 walked 0.26 m/s at vx 0.25 and overshot the ball
+# twice in fetch (e2e_1130c/d); S3 walks 0.099 m/s forward but hardly backs or turns. The switch waits for this long at
+# a zero command, so a stride never changes policy mid-step (stand61 catching a mid-stride state threw 1.93 rad).
+WALKFWD_ZERO_S = 0.6
+WALKFWD_REST_S = 1.2   # s at zero after a TB2 move (its coast is about 1 s): S3 takes the stance
+
 class Breakaway:
     """Per-joint stiction push. Starts at BREAKAWAY_PWM when a joint is outside the deadzone, grows by
     BREAKAWAY_RAMP_PWM every tick the joint fails to move toward its goal (loaded knees and ankles need far more than
@@ -461,9 +545,18 @@ def qmul(a, b):
 
 
 def apply_inverse(q, v):
-    xyz, w, v = np.array(q[1:]), q[0], np.array(v, dtype=float)
-    t = 2.0 * np.cross(xyz, v)
-    return v - w * t + np.cross(xyz, t)
+    """Apply the inverse unit-quaternion rotation to one 3-vector."""
+    w, x, y, z = q
+    vx, vy, vz = v
+    # Two cross products of fixed size. Avoid NumPy's general axis handling in the control loop.
+    tx = 2.0 * (y * vz - z * vy)
+    ty = 2.0 * (z * vx - x * vz)
+    tz = 2.0 * (x * vy - y * vx)
+    return np.array((
+        vx - w * tx + (y * tz - z * ty),
+        vy - w * ty + (z * tx - x * tz),
+        vz - w * tz + (x * ty - y * tx),
+    ), dtype=float)
 
 
 def session_options():
@@ -523,6 +616,7 @@ class Brain:
     TORQUE_MODES = ("stand", "walk", "groundpick", "seepick", "sit")  # modes that switch torque on
 
     def __init__(self, models, compensation=True, walk_ramp=0.0, yaw_trim_file=None, getup=None):
+        self.seepick_e15 = seepick_e15_enabled(models)
         self.getup_mode = GETUP if getup is None else getup
         if self.getup_mode not in GETUP_MODES:
             raise ValueError(f"getup must be one of {GETUP_MODES}, not {self.getup_mode!r}")
@@ -530,10 +624,12 @@ class Brain:
         self.fall_for = 0.0  # s the fall prediction has held (debounce)
         self.lying_for = 0.0  # s the trunk has read lying (FALLEN_Z)
         self.fall_t = None  # time of the last detector tick
-        names = ["walk", "stand"] + [k for k in ("groundpick", "seepick", "seepickpix", *PICK_REVISIONS.values(),
-                                                 "sitstand", "kick_left", "kick_right")
+        names = ["walk", "stand"] + [k for k in ("walkfwd", "groundpick", "seepick", "seepickpix", *PICK_REVISIONS.values(),
+                                                 "sitstand", "kick_left", "kick_right", E2E_SLOT)
                                      if os.path.exists(os.path.join(models, k + "61.onnx"))]
         self.sessions = {k: ort.InferenceSession(os.path.join(models, k + "61.onnx"), session_options()) for k in names}
+        if E2E_SLOT in self.sessions:
+            assert self.sessions[E2E_SLOT].get_outputs()[0].shape[-1] == E2E_OUTPUTS, "e2e61.onnx needs 15 outputs"
         for k, sess in self.sessions.items():
             meta = sess.get_modelmeta().custom_metadata_map
             assert sess.get_inputs()[0].shape == [1, 61] and meta["observation_names"] == OBS_NAMES, k
@@ -557,6 +653,9 @@ class Brain:
         self.heading_i, self.turn_t, self.walk_seg = 0.0, None, None  # heading integral, last turn tick, current walk
         self.turning = False  # the last walk tick had a manual turn
         self.yaw_trim_file = yaw_trim_file
+        # walk_wired.py sets a function that runs a file write off the control thread (the trim is saved as a walk
+        # ends, the moment a stalled tick hurts most: FAULTS.json brain-loop-stall-220ms); None writes in place
+        self.run_io = None
         self.yaw_trim = load_yaw_trim(yaw_trim_file)
         self.waiting = False  # a torque mode was asked for before any fresh sample
         self.stepped = False  # walk61 has run in this walk mode: a zero command then stays on walk61
@@ -572,6 +671,7 @@ class Brain:
         self.hand_blend = None
         self.sp_yaw_off = 0.0
         self.sp_policy = "seepick"  # "seepickpix" when the pick started with a picture object (u, v, w), fixed per pick
+        self.e2e_opened = False  # the e2e policy has opened the jaw in this pick (e2e_jaw: closing then means "grip")
         self.head_cmd = np.zeros(4, dtype=np.float32)  # smoothed head pose deltas handed to walk61/stand61
         self.base_want = {"mode": "monitor"}  # the command in force outside a kick (the last one accepted)
         self.kick = None  # running kick: {"foot", "id", "ticks", "t0"}
@@ -580,6 +680,7 @@ class Brain:
         self.sit_next = None  # the command that takes over once a sit has stood back up
         self.q = None  # the newest joint positions (model rad)
         self.head_hold = None  # head joint goals to write once in monitor mode after a guard trip
+        self.imu_stall = None  # {"t0": blind since, "fresh": valid samples since, "resumed": policy back at} (IMU_STALE_S)
         self._refused = None  # last refusal printed, so a refused command re-read every tick prints once
 
     def run_policy(self, policy, obs):
@@ -605,6 +706,74 @@ class Brain:
             print(f"recurrent policy state reset{': ' + why if why else ''}", flush=True)
         self.rec_state.clear()
         self.rec_last.clear()
+
+    def imu_stall_tick(self, want, now, imu_valid, imu_age):
+        """IMU stall guard for the policy modes (IMU_STALE_S note). Returns the command to act on this tick.
+
+        Keyed on the sample age alone: walk_wired.py hands tick() imu_valid AND the servo-read freshness, and a single
+        missed servo read must not start a stall. In a stall the age keeps growing (the frame's timestamp is the last
+        sample's, also when the Pi flags it invalid)."""
+        blind = imu_age is None or imu_age > IMU_STALE_S
+        st = self.imu_stall
+        if self.mode not in self.POLICY_MODES:
+            self.imu_stall = None
+            return want
+        if blind:
+            if st is None or "resumed" in st:
+                st = self.imu_stall = {"t0": now, "fresh": None}
+                print(f"IMU stall: no valid IMU sample for {imu_age if imu_age is not None else float('nan'):.3f} s in "
+                      f"{self.mode} mode: policy step skipped, goals held, walk command zero", flush=True)
+            st["fresh"] = None
+        elif st is not None:
+            if st["fresh"] is None and "resumed" not in st:
+                st["fresh"] = now
+            if "resumed" not in st and now - st["fresh"] >= IMU_RESUME_S:
+                self.last_action[:] = 0
+                self.reset_policy_state("IMU back after a stall")
+                self.heading, self.heading_i, self.turning, self.turn_t, self.walk_seg = None, 0.0, False, None, None
+                st["resumed"] = now
+                print(f"IMU stall over after {now - st['t0']:.2f} s: policy resumes from a zero action history at "
+                      f"zero command", flush=True)
+            if "resumed" in st and now - st["resumed"] >= IMU_STAND_HOLDOFF_S:
+                self.imu_stall = st = None
+        if st is None:
+            return want
+        if self.mode == "walk":
+            if want.get("mode") == "stand":
+                if not st.get("stand_held"):
+                    print("IMU stall: the switch to stand is held back, walking at zero command until the policy has "
+                          f"run {IMU_STAND_HOLDOFF_S:.1f} s on fresh samples", flush=True)
+                    st["stand_held"] = True
+                want = dict(want, mode="walk")
+            want = dict(want, vx=0.0, vy=0.0, vtheta=0.0)
+        return want
+
+    def pick_walk_slot(self, now, vx, vy, vth):
+        """WALKFWD note: forward commands run walkfwd61 (S3), backward and in-place turns walk61 (TB2). The slot
+        changes only when a new move starts after the commanded zero has held WALKFWD_ZERO_S, so a stride never
+        changes policy mid-step; a zero command stays on the slot that walked (it brings its own stride to rest)."""
+        zero = math.hypot(vx, vy, vth) <= 1e-3
+        if zero:
+            if getattr(self, "_zero_since", None) is None:
+                self._zero_since = now
+            elif now - self._zero_since >= WALKFWD_REST_S and getattr(self, "_walk_slot", None) != "walkfwd":
+                # S3 holds the stance between moves, so every forward move starts from S3's own stance
+                print(f"walk slot {self._walk_slot} -> walkfwd (standing {now - self._zero_since:.1f} s)", flush=True)
+                self._walk_slot = "walkfwd"
+        else:
+            settled = getattr(self, "_zero_since", None) is not None and now - self._zero_since >= WALKFWD_ZERO_S
+            want = "walkfwd" if vx > 1e-3 else "walk"
+            if getattr(self, "_walk_slot", None) is None or (settled and want != self._walk_slot):
+                if getattr(self, "_walk_slot", None) != want:
+                    print(f"walk slot {getattr(self, '_walk_slot', None)} -> {want} (vx {vx:+.2f} vtheta {vth:+.2f})",
+                          flush=True)
+                self._walk_slot = want
+            self._zero_since = None
+        return getattr(self, "_walk_slot", None) or "walk"
+
+    def imu_blocks_policy(self):
+        """True while a stall has not yet seen IMU_RESUME_S of valid samples."""
+        return self.imu_stall is not None and "resumed" not in self.imu_stall
 
     def _refuse(self, what, why):
         if self._refused != (what, why):
@@ -649,10 +818,15 @@ class Brain:
         print(f"yaw trim {old:+.3f} -> {self.yaw_trim:+.3f} rad/s after a {seg['t'] - seg['t0']:.1f} s walk "
               f"(mean turn {seg['sum'] / seg['n']:+.3f})", flush=True)
         if self.yaw_trim_file:
-            tmp = self.yaw_trim_file + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"yaw_trim": round(self.yaw_trim, 4), "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, f)
-            os.replace(tmp, self.yaw_trim_file)
+            path, data = self.yaw_trim_file, {"yaw_trim": round(self.yaw_trim, 4),
+                                              "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+
+            def save():
+                tmp = path + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump(data, f)
+                os.replace(tmp, path)
+            (self.run_io or (lambda job: job()))(save)
 
     def end_kick(self, why=None):
         """Finish (or, with why, abort) the running kick; the robot is handed to walk mode at zero command."""
@@ -739,8 +913,8 @@ class Brain:
         head = want.get("head") or {}
         out = np.zeros(4, dtype=np.float32)
         for k, n in enumerate(HEAD_JOINTS):
-            if head.get(n) is not None:
-                out[k] = float(np.clip(float(head[n]) - self.default[n], -HEAD_RANGE[k], HEAD_RANGE[k]))
+            d = float(head[n]) - self.default[n] if head.get(n) is not None else 0.0
+            out[k] = float(np.clip(d + HEAD_CMD_BIAS.get(n, 0.0), -HEAD_RANGE[k], HEAD_RANGE[k]))
         return out
 
     def hold_head(self):
@@ -848,6 +1022,9 @@ class Brain:
         if self.kick is not None and now - self.kick["t0"] > KICK_MAX_S:
             self.end_kick(f"window ran out ({KICK_MAX_S} s)")
         want = self.route(want, now)
+        want = self.imu_stall_tick(want, now, imu_valid, imu_age)
+        if self.imu_stall is not None:
+            info["imu_stall"] = "blind" if self.imu_blocks_policy() else "holdoff"
         if self.mode == "stand":  # joint overrides in model rad, e.g. {"mode": "stand", "head_pitch": 0.2}
             desired = dict(STAND, **{k: float(v) for k, v in want.items() if k in STAND})
             if self.ramp is None and self.goal is not None and \
@@ -881,8 +1058,12 @@ class Brain:
                     # Keeping those goals while the gain steps to KP_DEFAULT doubled the knee torque on one tick
                     # (currents 94/-128 -> 224/-351 mA) and threw the robot over in 0.6 s (FAULTS.json
                     # fall-on-switch-policy-stand-to-open-loop-stand). Scale the lead by the gain ratio instead.
-                    start = {n: q[n] + (self.goal[n] - q[n]) * KP_RL / KP_DEFAULT for n in NAMES}
-                self.ramp = (now, dict(start), dict(STAND), 2.0)
+                    skp = STAND_KP if isinstance(STAND_KP, dict) else {n: STAND_KP for n in NAMES}
+                    start = {n: q[n] + (self.goal[n] - q[n]) * KP_RL / skp[n] for n in NAMES}
+                # legs over STAND_LEG_RAMP_S, head and neck over STAND_HEAD_RAMP_S (stand_pose.py, 2026-11-24): with
+                # the old 2.0 s for every joint the torque-on sag from a forward set-down pose tipped the robot over
+                # before the legs had moved (00:35:43, COM 20 -> 27 mm in 0.35 s). Rollback: both 2.0.
+                self.ramp = (now, dict(start), dict(STAND), STAND_RAMP_S)
             elif self.mode == "groundpick":
                 # from stand61/walk61 (the trained start is the standing default pose): hold the present pose until
                 # the first fresh upright sample, phase 0 = standing; the last action carries over between policies
@@ -899,7 +1080,13 @@ class Brain:
                 # T2 (seepickpix61.onnx): the object comes as the tracker's picture box; the form at the switch picks
                 # the policy for the whole pick
                 self.sp_policy = "seepickpix" if is_pix_object(want.get("object")) else "seepick"
-                if want.get("policy") is not None:
+                self.e2e_opened = False
+                if want.get("policy") == E2E_SLOT:
+                    # the end-to-end fetch (E2E_* note): floor objects only, never a picture box
+                    if self.sp_policy != "seepick":
+                        raise RuntimeError("the e2e policy reads a floor object (x, y, size, t), not a picture box")
+                    self.sp_policy = E2E_SLOT
+                elif want.get("policy") is not None:
                     if self.sp_policy != "seepickpix" or want["policy"] not in PICK_REVISIONS:
                         raise RuntimeError(f"unknown pick policy {want['policy']!r} for this object")
                     self.sp_policy = PICK_REVISIONS[want["policy"]]
@@ -954,14 +1141,14 @@ class Brain:
             return None, kp, info
         if self.ramp is not None:
             t0, a0, a1, dur = self.ramp
-            s = min(1.0, (now - t0) / dur)
-            s = s * s * (3 - 2 * s)
-            self.goal = {n: a0[n] + (a1[n] - a0[n]) * s for n in NAMES}
-            kp = KP_DEFAULT
-            if s >= 1.0:
+            durs = dur if isinstance(dur, dict) else {n: dur for n in NAMES}  # per joint, e.g. STAND_RAMP_S
+            s = {n: min(1.0, (now - t0) / durs[n]) for n in NAMES}
+            self.goal = {n: a0[n] + (a1[n] - a0[n]) * s[n] * s[n] * (3 - 2 * s[n]) for n in NAMES}
+            kp = STAND_KP if self.mode == "stand" else KP_DEFAULT
+            if min(s.values()) >= 1.0:
                 self.ramp = None
             return self.goal, kp, info
-        kp = KP_RL if self.mode in self.POLICY_MODES else KP_DEFAULT
+        kp = KP_RL if self.mode in self.POLICY_MODES else (STAND_KP if self.mode == "stand" else KP_DEFAULT)
         # graded hold (hold.py): in walk mode want["hold"] = {"s": policy authority, "kp": {joint: P gain}}; the gains
         # apply on every tick, also while the policy step is skipped (carried past 60 deg), the authority below
         hold = want.get("hold") if self.mode == "walk" else None
@@ -981,7 +1168,7 @@ class Brain:
                 upright, hold, kp = True, None, KP_RL
                 want = {"mode": "walk"}
         if self.mode in self.POLICY_MODES and upright and imu_valid and joint_age is not None and \
-                max(joint_age, imu_age) <= MAX_AGE:
+                max(joint_age, imu_age) <= MAX_AGE and not self.imu_blocks_policy():
             state = np.array(list(gyro_body) + list(grav_body) + [q[n] - self.default[n] for n in OBSERVATION_DOF_ORDER]
                              + [dq[n] for n in OBSERVATION_DOF_ORDER])
             yaw = yaw_of(q_body)
@@ -1000,10 +1187,13 @@ class Brain:
                 info["gp_phase"] = round(self.gp_phase, 4)
             elif self.mode == "seepick":
                 target = float(np.clip(float(want.get("phase", 1.0)), 0.0, 1.0))
+                e2e = self.sp_policy == E2E_SLOT
                 if target > self.sp_phase:
-                    self.sp_phase = min(target, self.sp_phase + 0.02 / SP_PERIOD)
+                    self.sp_phase = min(target, self.sp_phase + 0.02 / (E2E_PERIOD if e2e else SP_PERIOD))
                 a = 2 * math.pi * self.sp_phase
                 command, head, policy = [math.cos(a), math.sin(a), 0.0], np.zeros(4, dtype=np.float32), self.sp_policy
+                if e2e:
+                    command = [0.0, 0.0, 0.0]  # no phase input: the walker's "stand" command, head slots zero
                 holding_in = want.get("_holding")
                 if self.sp_bit_off_phase is not None and self.sp_phase >= self.sp_bit_off_phase:
                     holding_in = False
@@ -1017,7 +1207,10 @@ class Brain:
                 body_fn = seepickpix_body if policy.startswith("seepickpix") else seepick_body
                 self.sp_body[:] = body_fn(self.sp_body, None if self.sp_old_rise else want.get("object"), holding_in, now)
                 info["sp_phase"], info["sp_body"] = round(self.sp_phase, 4), [round(float(v), 4) for v in self.sp_body]
-                info["sp_jaw"] = seepick_jaw(self.sp_phase)
+                if not e2e:  # the e2e jaw comes from the policy's output 14, after the call below
+                    info["sp_jaw"] = seepick_jaw(self.sp_phase)
+                    if self.seepick_e15 and policy == "seepick" and not self.sp_old_rise:
+                        info["sp_jaw"] = seepick_e15_jaw(info["sp_phase"], info["sp_jaw"])
             elif self.mode == "kick":
                 # robotd: a skill's twist is its own (zero for a kick) and the head/body slots are zero-padded
                 command, head = [0.0, 0.0, 0.0], np.zeros(4, dtype=np.float32)
@@ -1101,6 +1294,8 @@ class Brain:
                 # does the same); stand61 catching a mid-stride state hit 1.64 rad in sim and 1.93 on the robot
                 self.stepped = self.stepped or math.hypot(vx, vy, turn) > 1e-3
                 policy = "walk" if self.stepped else "stand"
+                if "walkfwd" in self.sessions and self.stepped:
+                    policy = self.pick_walk_slot(now, vx, vy, vth)
                 if np.any(head != 0):
                     info["head_cmd"] = np.round(head, 3).tolist()
             body = self.sp_body if self.mode == "seepick" else np.zeros(6)
@@ -1113,6 +1308,13 @@ class Brain:
             obs = np.concatenate([state, self.last_action, command, head, body]).astype(np.float32)
             info["policy"] = policy
             action = self.run_policy(policy, obs)
+            if policy == E2E_SLOT:
+                # output 14 is the jaw; the joints, the last action the policy reads back and every guard downstream
+                # (walk_wired's action limit reads info["action"]) see the 14 joint outputs only, as for the walker
+                jaw_a = float(action[E2E_JAW_INDEX])
+                action = action[:E2E_JAW_INDEX]
+                info["sp_jaw"], self.e2e_opened = e2e_jaw(jaw_a, self.e2e_opened)
+                info["e2e_jaw_a"] = round(jaw_a, 4)
             if hold is not None:
                 # goal = default + s * action: the held robot eases toward the default stance instead of fighting the
                 # hand; the observed last action is the applied one, so the policy sees what the servos were given

@@ -349,6 +349,22 @@ class DuckKin:
         self._key, self._pose = key, (Rs, ps)
         return Rs, ps
 
+    def toe_front(self, q, gb=UPRIGHT):
+        """(x_left, x_right): foot-frame x (m) of the front-most vertex of each sole (the feet's collision meshes placed
+        with place()). The foot frame's origin is on the floor under the trunk origin, so the toes' x moves with the
+        stance and the trunk's lean: 0.055 on 2026-11-12, 0.02 to 0.03 in the 2026-11-28 stance (near-ball-20261128/
+        robot-20261128/FINDINGS.md item 3). Depends on the legs and gb only (a head move reuses the last result)."""
+        Rs, ps = self.place(q, gb)
+        key = getattr(self, "_leg_key", None)
+        if key is not None and key == getattr(self, "_toe_key", None):
+            return self._toe
+        xs = {}
+        for g in self.feet:
+            w = (g["v"] @ g["R"].T + g["p"]) @ Rs[g["body"]].T + ps[g["body"]]
+            xs["right" if "right" in self.body_names[g["body"]] else "left"] = float(w[:, 0].max())
+        self._toe_key, self._toe = key, (xs["left"], xs["right"])
+        return self._toe
+
     def site_pose(self, name, q, gb=UPRIGHT):
         Rs, ps = self.place(q, gb)
         s = self.sites[name]
