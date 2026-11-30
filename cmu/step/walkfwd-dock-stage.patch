@@ -1,0 +1,67 @@
+# WALKFWD ported into the A7Z's ~/dock-stage/microduck-sim/guide/firmware/mac/walk_brain.py on 2026-11-30
+# (before: sha256 f2a6f646dce8606b..., backup walk_brain.py.bak-20261130-prewalkfwd; after: ec70f34c48cb980b...)
+# Source: microduck_rl main f343bad4 cmu/mac/walk_brain.py. Apply with: patch walk_brain.py < walkfwd-dock-stage.patch
+--- walk_brain.py.orig
++++ walk_brain.py
+@@ -416,6 +416,13 @@
+ BREAKAWAY_JOINTS = frozenset(n for n in NAMES if "hip" in n or "knee" in n or "ankle" in n)
+ 
+ 
++# WALKFWD (ported 2026-11-30 from microduck_rl main f343bad4, Shawn: "forward还是用S3 转向和后退用新种子"): with
++# walkfwd61.onnx in the models directory, forward commands run it and backward / in-place turns run walk61. The switch
++# waits for this long at a zero command, so a stride never changes policy mid-step. Without walkfwd61.onnx: no change.
++WALKFWD_ZERO_S = 0.6
++WALKFWD_REST_S = 1.2   # s at zero after a TB2 move (its coast is about 1 s): S3 takes the stance
++
++
+ class Breakaway:
+     """Per-joint stiction push. Starts at BREAKAWAY_PWM when a joint is outside the deadzone, grows by
+     BREAKAWAY_RAMP_PWM every tick the joint fails to move toward its goal (loaded knees and ankles need far more than
+@@ -543,7 +550,7 @@
+         self.fall_for = 0.0  # s the fall prediction has held (debounce)
+         self.lying_for = 0.0  # s the trunk has read lying (FALLEN_Z)
+         self.fall_t = None  # time of the last detector tick
+-        names = ["walk", "stand"] + [k for k in ("groundpick", "seepick", "seepickpix", *PICK_REVISIONS.values(),
++        names = ["walk", "stand"] + [k for k in ("walkfwd", "groundpick", "seepick", "seepickpix", *PICK_REVISIONS.values(),
+                                                  "sitstand", "kick_left", "kick_right", DOCK_NUDGE)
+                                      if os.path.exists(os.path.join(models, k + "61.onnx"))]
+         self.sessions = {k: ort.InferenceSession(os.path.join(models, k + "61.onnx"), session_options()) for k in names}
+@@ -755,6 +762,29 @@
+         self.base_want = want
+         return want
+ 
++    def pick_walk_slot(self, now, vx, vy, vth):
++        """WALKFWD note: forward commands run walkfwd61 (S3), backward and in-place turns walk61 (TB2). The slot
++        changes only when a new move starts after the commanded zero has held WALKFWD_ZERO_S, so a stride never
++        changes policy mid-step; a zero command stays on the slot that walked (it brings its own stride to rest)."""
++        zero = math.hypot(vx, vy, vth) <= 1e-3
++        if zero:
++            if getattr(self, "_zero_since", None) is None:
++                self._zero_since = now
++            elif now - self._zero_since >= WALKFWD_REST_S and getattr(self, "_walk_slot", None) != "walkfwd":
++                # S3 holds the stance between moves, so every forward move starts from S3's own stance
++                print(f"walk slot {self._walk_slot} -> walkfwd (standing {now - self._zero_since:.1f} s)", flush=True)
++                self._walk_slot = "walkfwd"
++        else:
++            settled = getattr(self, "_zero_since", None) is not None and now - self._zero_since >= WALKFWD_ZERO_S
++            want = "walkfwd" if vx > 1e-3 else "walk"
++            if getattr(self, "_walk_slot", None) is None or (settled and want != self._walk_slot):
++                if getattr(self, "_walk_slot", None) != want:
++                    print(f"walk slot {getattr(self, '_walk_slot', None)} -> {want} (vx {vx:+.2f} vtheta {vth:+.2f})",
++                          flush=True)
++                self._walk_slot = want
++            self._zero_since = None
++        return getattr(self, "_walk_slot", None) or "walk"
++
+     def head_target(self, want):
+         """want["head"] = {joint: model rad} (absolute targets; missing joints keep the default) -> clipped deltas."""
+         head = want.get("head") or {}
+@@ -1182,6 +1212,8 @@
+                 # does the same); stand61 catching a mid-stride state hit 1.64 rad in sim and 1.93 on the robot
+                 self.stepped = self.stepped or math.hypot(vx, vy, turn) > 1e-3
+                 policy = "walk" if self.stepped else "stand"
++                if "walkfwd" in self.sessions and self.stepped:
++                    policy = self.pick_walk_slot(now, vx, vy, vth)
+                 if np.any(head != 0):
+                     info["head_cmd"] = np.round(head, 3).tolist()
+             body = self.sp_body if self.mode == "seepick" else np.zeros(6)
