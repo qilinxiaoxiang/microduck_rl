@@ -213,14 +213,20 @@ export function modelLine(id, info) {
   if (spec.none) return spec.none;
   if (!info) return "model: reading from the A7Z…";
   if (!info.ok) return "model: unknown (policy set not readable)";
-  const file = `${spec.slot}61.onnx`, f = info.files?.[file];
+  const loaded = info.loaded_sha;
+  const michaelPick = id === "pick" && info.name === "step-s3-rj-s4-4496" && loaded?.["seepickpix_dk61.onnx"]?.startsWith("f2e94256");
+  const slot = michaelPick ? "seepickpix_dk" : id === "walk" && (loaded ? loaded["walkfwd61.onnx"] : info.files?.["walkfwd61.onnx"]) ? "walkfwd" : spec.slot;
+  const file = `${slot}61.onnx`;
+  const f = loaded ? loaded[file] && {sha256: loaded[file]} : info.files?.[file];
   if (!f) return `model: ${info.name}/${file} is missing, the brain refuses this`;
+  const identity = {fae3bfae: "S3", "6a4f582d": "TB2", "26a16fcf": "Original S3 pickup", "3eb59064": "Q lean + IMU pickup", f2e94256: "Michael DK pickup"}[hash8(f)];
   let then = spec.then ? `, ${spec.then}` : "";
   if (spec.next) {
-    const n = info.files?.[`${spec.next}61.onnx`];
+    const nextFile = `${spec.next}61.onnx`;
+    const n = loaded ? loaded[nextFile] && {sha256:loaded[nextFile]} : info.files?.[nextFile];
     then = !n ? "" : n.sha256 === f.sha256 ? `; ${spec.next}61 (same file) once it steps` : `; ${spec.next}61 (${hash8(n)}) once it steps`;
   }
-  return `model: ${info.name}/${file} (${hash8(f)})${then}`;
+  return `model: ${info.name}/${file} (${hash8(f)})${identity ? " · " + identity : ""}${then}`;
 }
 
 // The header, all of it from what is on the A7Z now (Shawn 2026-11-22: "遥控要看到现状 不管你什么方法"): the set the brain
@@ -269,6 +275,11 @@ const btn = a => `
 export function createRemote({root, state, log}) {
   root.innerHTML = `
     <p class="remote-models" data-models aria-live="polite">${modelsHeader(null).text}</p>
+    <div class="remote-driver remote-model-choice">
+      <label>Walking model <select data-policy-choice aria-label="Walking model"><option>Reading models…</option></select></label>
+      <button type="button" data-policy-apply disabled>Switch model</button>
+      <span data-policy-state aria-live="polite"></span>
+    </div>
     <div class="remote-stick-row"><div class="remote-stick" data-stick title="Press and drag: the further forward, the faster; sideways turns">
       <div class="remote-knob" data-knob></div></div>
       <p class="remote-status">Stick: push forward past 30 % to walk (0.25 m/s), all the way for 0.4 m/s. Sideways turns while walking, or in place with no forward push. Pull back past 30 % to walk straight back (0.4 m/s). Let go to stop.
@@ -622,7 +633,52 @@ export function createRemote({root, state, log}) {
 
   const modeEl = root.querySelector("[data-mode]"), fileEl = root.querySelector("[data-file]");
   const modelsEl = root.querySelector("[data-models]");
-  let models = null;
+  let models = null, choices = null, readingChoices = false, applying = false, editedChoice = false;
+  const choice = root.querySelector("[data-policy-choice]"), apply = root.querySelector("[data-policy-apply]");
+  const policyState = root.querySelector("[data-policy-state]");
+  const policyRequest = async body => (await fetch("/api/a7z/cmd", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({...body, client: me()})})).json();
+  const updateChoice = () => {
+    if (!choices) return;
+    const selected = models?.pointer?.dir?.split("/").pop();
+    const selectedRow = choices.find(p => p.name === selected || p.aliases.includes(selected));
+    if (!editedChoice && selectedRow) choice.value = selectedRow.name;
+    const active = models?.brain?.running ? models.name : null;
+    const busy = !state().online || picking() || applying;
+    const same = active === choice.value && selected === choice.value && !models?.changed_after_start?.length;
+    apply.disabled = busy || !choice.value || same;
+    choice.disabled = applying;
+    if (!applying) policyState.textContent = active ? `Loaded: ${active}${selected && selected !== active ? " · Selected: " + selected : ""}`
+      : selected ? `Next start: ${selected}` : "";
+  };
+  async function readChoices() {
+    if (readingChoices || choices || !state().online) return;
+    readingChoices = true;
+    try {
+      const result = await policyRequest({op: "policy-list"});
+      if (!result.ok) throw Error(result.error);
+      choices = result.choices;
+      choice.replaceChildren(...choices.map(p => new Option(`${p.label}${p.pick ? " · pick " + p.pick : ""}`, p.name)));
+      updateChoice();
+    } catch (e) { policyState.textContent = e.message; }
+    finally { readingChoices = false; }
+  }
+  choice.addEventListener("change", () => { editedChoice = true; updateChoice(); });
+  apply.addEventListener("click", async () => {
+    if (apply.disabled) return;
+    applying = true; updateChoice(); policyState.textContent = `Switching to ${choice.value}…`;
+    try {
+      const result = await policyRequest({op: "policy", name: choice.value});
+      if (!result.ok) throw Error(result.error);
+      editedChoice = false;
+      const info = await (await fetch("/api/a7z/models", {cache: "no-store"})).json();
+      models = info; readChoices(); updateChoice();
+      for (const [id, b] of buttons) { const el = b.querySelector("[data-model]"); if (el) el.textContent = modelLine(id, info); }
+      showModelHeader();
+      last.textContent = result.loaded ? `Loaded ${result.loaded}` : `Selected ${result.selected} for the next start`;
+    } catch (e) { last.textContent = e.message; }
+    finally { applying = false; updateChoice(); }
+  });
   const showModelHeader = () => {
     const {text, warn} = modelsHeader(models, state().online ? state().brain : null);
     if (modelsEl.textContent !== text) modelsEl.textContent = text;
@@ -635,7 +691,7 @@ export function createRemote({root, state, log}) {
     showPick,
     // GET /api/a7z/models's answer (robot-live.js polls it): every card's model line and the header
     showModels(info) {
-      models = info;
+      models = info; readChoices(); updateChoice();
       for (const [id, b] of buttons) { const el = b.querySelector("[data-model]"); if (el) el.textContent = modelLine(id, info); }
       showModelHeader();
     },

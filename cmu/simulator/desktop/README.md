@@ -35,6 +35,12 @@ The brain is the remote-control version of `walk_wired.py` (`guide/firmware/a7z/
 
 Overheat protection ([robot-thermal.js](../app/src/robot-thermal.js)): while the SoC is at 83 °C or hotter, both CPU clusters are capped at 416 MHz, or the brain's real control rate (`tick_hz` from [duck-telemetry.py](duck-telemetry.py), ticks over the last 2 s of its log) is under 45 Hz, the policy buttons (walk, arcs, closed-loop stand, kicks, sit, bend) and their keys are disabled, a held walk stops, and a red line names the reason. Stop, open-loop stand, torque off and quack stay available. The buttons return once the SoC is at 78 °C or cooler. No temperature record for 3 s also blocks. walk61 is trained at 50 Hz: on 2026-10-23 a walk at 35.7 Hz (SoC 86 °C, both clusters at 416 MHz) diverged within 0.4 s; walks held 46-49 Hz up to 84 °C.
 
+## Switch an installed model
+
+On the phone remote, choose **Walking model** and press **Switch model**. The menu groups byte-identical policy bundles with the same launcher arguments. The action cards identify the actual walking and pickup files from the running process's startup record. When the robot is idle, the switch verifies the installed files and restarts through its launcher. With the brain stopped, the choice takes effect on its next start.
+
+From this directory on a Mac with SSH access to the `a7z` alias, run `./switch-model.py s3`, `./switch-model.py tb2`, `./switch-model.py mixed`, or `./switch-model.py michael`. The command starts a background job and prints its ID. Use `./switch-model.py status <ID>` to see the selected and loaded bundle, verified file hashes, or the A7Z's reason for rejecting a switch. Michael uses the installed `~/dock-stage/run-s3-rj-s4-4496.sh` launcher.
+
 ## Rebuild or relocate
 
 Required: macOS 13+, Xcode Command Line Tools, Node.js 20.19+ or 22.12+, npm, Google Chrome, and this simulator's app dependencies (`npm ci` in `app/`). No keys, accounts, cloud services, signing identity or entitlements are required. Pinned MuJoCo and ONNX browser runtimes still load from jsDelivr and need internet access.

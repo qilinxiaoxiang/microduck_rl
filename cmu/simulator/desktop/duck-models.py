@@ -86,6 +86,13 @@ def main():
         models = os.path.join(cwd, given) if given else os.path.join(script_dir, DEFAULT_REL)
         out["brain"] = {"running": True, "pid": pid, "started": round(started_at(pid), 1), "models_arg": given,
                         "log": os.path.basename(arg(argv, "--log") or "")}
+        log = arg(argv, "--log")
+        if log:
+            try:
+                with open(os.path.splitext(os.path.join(cwd, log))[0] + ".meta.jsonl") as f:
+                    out["loaded_sha"] = json.loads(f.readline(65536)).get("model_sha") or {}
+            except (ValueError, OSError):
+                pass
         out["source"] = "brain --models" if given else "brain default (no --models)"
     else:
         out["brain"] = {"running": False}

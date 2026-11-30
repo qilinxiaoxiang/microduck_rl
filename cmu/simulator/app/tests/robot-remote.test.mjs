@@ -302,6 +302,14 @@ remote.showPick({state: "done", started: 2, line: "Pick: held"});
 assert.equal(modelLine("pick", {ok: true, name: "s", files: {"seepick61.onnx": {sha256: "a".repeat(64)}}}),
   "model: s/seepick61.onnx (aaaaaaaa), then walk mode");
 
+const mixedMeta = {ok: true, name: "bw-tb2a1-s3fwd", loaded_sha: {
+  "walk61.onnx": "6a4f582d2bd9964c", "walkfwd61.onnx": "fae3bfae017a852f", "seepick61.onnx": "3eb59064d044d5fa"}};
+assert.match(modelLine("walk", mixedMeta), /walkfwd61.*S3/);
+assert.match(modelLine("back", mixedMeta), /walk61.*TB2/);
+assert.match(modelLine("pick", mixedMeta), /seepick61.*Q lean/);
+assert.match(modelLine("pick", {...mixedMeta, name:"step-s3-rj-s4-4496",
+  loaded_sha:{...mixedMeta.loaded_sha, "seepickpix_dk61.onnx":"f2e9425677f06cdf"}}), /dk61.*Michael/);
+
 // Model lines (GET /api/a7z/models, desktop/duck-models.py): the set the brain loaded, the slot each card runs
 const hx = c => c.repeat(64);
 const PASS = "verdict: candidate matches or beats the reference on every real case";

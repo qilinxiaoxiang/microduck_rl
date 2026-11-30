@@ -605,8 +605,8 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
           let answer, r;
           try {
             r = JSON.parse(body);
-            if (!["set", "merge", "read", "take", "supply"].includes(r.op)) throw new Error(`unknown op ${r.op}`);
-            if (picking() && r.op !== "read") {
+            if (!["set", "merge", "read", "take", "supply", "policy-list", "policy"].includes(r.op)) throw new Error(`unknown op ${r.op}`);
+            if (picking() && !["read", "policy-list"].includes(r.op)) {
               if (!isStop(r)) {
                 res.writeHead(409, {"Content-Type": "application/json"});
                 return res.end(JSON.stringify({ok: false, picking: true, error: "A ball pick is running: only Stop and Torque off are sent until it ends"}));
@@ -615,16 +615,17 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
               await command({op: r.op, client: r.client, cmd: r.cmd, stop: r.stop}).catch(() => {});
               await killPick(r.cmd.mode === "off" ? "Torque off pressed" : "Stop pressed");
             }
+            if (r.op === "policy" && (poweringOff() || macBrain())) throw new Error("The robot is unavailable for a model switch");
             const start = r.start === true && (r.op === "set" || r.op === "merge");
             if (start && macBrain()) throw new Error("walk_wired.py is running on this Mac, so no second brain is started on the A7Z");
             const req = {op: r.op, client: r.client,
-              ...(r.op === "set" ? {cmd: r.cmd, stop: r.stop} : r.op === "merge" ? {patch: r.patch} : r.op === "supply" ? {supply: r.supply} : {})};
+              ...(r.op === "set" ? {cmd: r.cmd, stop: r.stop} : r.op === "merge" ? {patch: r.patch} : r.op === "supply" ? {supply: r.supply} : r.op === "policy" ? {name: r.name} : {})};
             // the backpack switch may restart an idle brain, so it gets the start timeout
             // held-walk repeats (a walk with for_s): where a late one lost its time. page_gap = between the page's two
             // sends (its timer), arrive_gap = between their arrivals here (page timer + phone link), ack = the A7Z hop.
             const held = r.op === "set" && r.cmd?.mode === "walk" && r.cmd.for_s != null && (r.cmd.vx || r.cmd.vtheta);
             const t0 = Date.now();
-            answer = await command(start ? {...req, start} : req, start || r.op === "supply" ? START_ACK_S : ACK_S);
+            answer = await command(start ? {...req, start} : req, start || ["supply", "policy"].includes(r.op) ? START_ACK_S : ACK_S);
             if (held) {
               const p = lastHeld, ack = Date.now() - t0;
               lastHeld = {t: t0, sent: r.sent_ms, id: r.client?.id};
@@ -633,6 +634,7 @@ export function a7zBridge({script, commandScript, stabilizeScript, shutdownScrip
                   arrive_gap_ms: t0 - p.t, page_gap_ms: r.sent_ms != null && p.sent != null ? r.sent_ms - p.sent : null,
                   ack_ms: ack, for_s: r.cmd.for_s, client: r.client?.name}) + "\n", () => {});
             }
+            if (answer.ok && r.op === "policy") { await modelsRun; models = null; }
             if ("driver" in answer) showDriver(answer.driver);
             if (answer.ok && r.op === "supply" && writer) writer.supply = answer.supply;
           } catch (e) {

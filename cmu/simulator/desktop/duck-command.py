@@ -51,6 +51,8 @@ walk_wired.py, else walk_wired.py's default /tmp/duck_cmd.json. This process nev
 import contextlib
 import fcntl
 import glob
+import hashlib
+import tempfile
 import json
 import os
 import re
@@ -204,6 +206,182 @@ def set_supply(value):
     return run_brain()
 
 
+POLICY_ROOT = os.path.expanduser("~/policies")
+POLICY_POINTER = os.path.expanduser("~/duck-policy")
+PURE_S3 = "bw-s3-wh2-skills"
+MIXED = "bw-tb2a1-s3fwd"
+PURE_TB2 = "bw-tb2-a1-7499"
+S3_HASH = "fae3bfae017a852f052b238ca8a637028f45a3df9c6dddaebb1f0537218e42ed"
+TB2_HASH = "6a4f582d2bd9964c0c0f58e529732d67b1392f45422fa052a47e25fdab28e389"
+ORIGINAL_PICK = "26a16fcffdbcdc20812a0b03773e4dcbdcafde77b8f73acfdcf6d8f98837b50b"
+LEAN_PICK = "3eb59064d044d5faad14051f04e7002dd1ae6e9d7cb4abe3875b42c04dff9346"
+
+
+MICHAEL = "step-s3-rj-s4-4496"
+MICHAEL_DIR = os.path.expanduser("~/dock-stage/" + MICHAEL)
+MICHAEL_FILES = {
+    "dock_commander.onnx": "880a6b4ffd6d8154bcc828cb856cb392080627de5b7b7a060f16bc391162d297",
+    "groundpick61.onnx": "ffbf5109982ff999b0ba53afe86b9ae731bbec679d67fb7f8ab4c52152c88872",
+    "kick_left61.onnx": "d6928284dccd3dd61e08bf2f760effa74309fbefd97b2b31afb2a60f526d196a",
+    "kick_right61.onnx": "147a32c388c6b19111b3ac3b550a9a6dc8b8bf267118af4d8c3712522eedb5af",
+    "learned_target.onnx": "a4777268e421806d7c02077fe41a6fe1379217aeb0905d889de2e34c2bf05543",
+    "nudge61.onnx": "c0e398bb1bca836f52fc9a6d3542d421441025786f31114ad82fb5da4bcf377e",
+    "seepick61.onnx": "26a16fcffdbcdc20812a0b03773e4dcbdcafde77b8f73acfdcf6d8f98837b50b",
+    "seepickpix61.onnx": "288557915925318eaa6458809f26549b96652c21ed35f3c2c8ee6c22beb7bad1",
+    "seepickpix_dk61.onnx": "f2e9425677f06cdf04482e9d345a3a7b38cd55dcb4f680497aa4f3c655357576",
+    "seepickpix_r161.onnx": "3602f9353480f6498d828108159b2641a9faaf1872be44045ab0a7831d733ca4",
+    "sitstand61.onnx": "c6c40e35e726eabd803d633e090d112994f469921152448367953fbaf9799bc8",
+    "stand61.onnx": "fae3bfae017a852f052b238ca8a637028f45a3df9c6dddaebb1f0537218e42ed",
+    "walk61.onnx": "fae3bfae017a852f052b238ca8a637028f45a3df9c6dddaebb1f0537218e42ed"
+}
+
+
+def file_sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def policy_catalog():
+    """Group complete bundles on this body. Keep distinct skill files and launcher arguments selectable."""
+    try:
+        with open(os.path.join(POLICY_ROOT, PURE_S3, "MANIFEST.json")) as f:
+            body = json.load(f)["gate_model"]["variant"]
+        names = sorted(os.listdir(POLICY_ROOT), key=lambda n: (n != PURE_S3, n != PURE_TB2, n != MIXED, n))
+    except (OSError, ValueError, KeyError):
+        return []
+    groups = {}
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+            continue
+        try:
+            with open(os.path.join(POLICY_ROOT, name, "MANIFEST.json")) as f:
+                m = json.load(f)
+            if (m.get("gate_model") or {}).get("variant") != body or (m.get("gate_model") or {}).get("planned"):
+                continue
+            slots = {k: v for k, v in m["files"].items() if k.endswith(".onnx")}
+            args = tuple(m.get("brain_args") or [])
+            gait, stand, pick = slots.get("walk61.onnx"), slots.get("stand61.onnx"), slots.get("seepick61.onnx")
+            if not gait or not stand or any(os.path.basename(k) != k or not re.fullmatch("[0-9a-f]{64}", v)
+                                            for k, v in slots.items()):
+                continue
+            if name == PURE_S3 and (gait != S3_HASH or stand != S3_HASH or pick != ORIGINAL_PICK or "walkfwd61.onnx" in slots):
+                continue
+            if name in (PURE_TB2, MIXED) and (m.get("robot_exam") or {}).get("stage") == "TB2":
+                if (gait, stand, slots.get("walkfwd61.onnx"), pick) != (TB2_HASH, TB2_HASH, S3_HASH if name == MIXED else None, LEAN_PICK):
+                    continue
+            elif not (m.get("gate_passed") is True or m.get("forced")):
+                continue
+            key = (tuple(sorted(slots.items())), args)
+            if key in groups:
+                groups[key]["aliases"].append(name)
+                continue
+            label = {PURE_S3: "Original S3", PURE_TB2: "TB2", MIXED: "Mixed · S3 forward / TB2 reverse and turn"}.get(name, name)
+            if name not in (MIXED, PURE_S3) and gait == S3_HASH:
+                label += " · S3 gait"
+            groups[key] = {"name": name, "label": label, "pick": (pick or "")[:8], "aliases": []}
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    choices = list(groups.values())
+    if os.path.isfile(os.path.join(MICHAEL_DIR, "seepickpix_dk61.onnx")):
+        choices.insert(3, {"name": MICHAEL, "label": "Michael · S3 gait / DK pickup", "pick": MICHAEL_FILES["seepickpix_dk61.onnx"][:8], "aliases": []})
+    return choices
+
+
+def running_policy():
+    p = subprocess.run(["pgrep", "-f", r"^\S*python\S* walk_wired\.py( |$)"], capture_output=True, text=True)
+    for pid in p.stdout.split():
+        try:
+            with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+                args = os.fsdecode(f.read()).split("\0")
+            path = args[args.index("--models") + 1] if "--models" in args else ""
+            hashes = {}
+            if "--log" in args:
+                meta = os.path.splitext(args[args.index("--log") + 1])[0] + ".meta.jsonl"
+                try:
+                    with open(meta) as f:
+                        hashes = json.loads(f.readline(65536)).get("model_sha") or {}
+                except (ValueError, OSError):
+                    pass
+            return path, hashes
+        except (OSError, ValueError, IndexError):
+            continue
+    return None, {}
+
+
+@contextlib.contextmanager
+def policy_switch_lock(shared=False):
+    with open(POLICY_POINTER + ".switch.lock", "a") as f:
+        try:
+            fcntl.flock(f, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("A model switch is already running")
+        yield
+
+
+def select_policy(name):
+    with policy_switch_lock():
+        return switch_verified_policy(name)
+
+
+def switch_verified_policy(name):
+    if name not in {p["name"] for p in policy_catalog()}:
+        raise ValueError("Unknown or unavailable policy bundle")
+    if name == MICHAEL:
+        dest = MICHAEL_DIR
+        manifest = {"files": MICHAEL_FILES, "brain_args": []}
+        with open(RUN) as f:
+            if "dock-stage/run-s3-rj-s4-4496.sh" not in f.read():
+                raise ValueError("The installed launcher does not yet route the Michael bundle")
+        if not os.access(os.path.join(os.path.dirname(dest), "run-s3-rj-s4-4496.sh"), os.X_OK):
+            raise ValueError("The Michael launcher is missing")
+    else:
+        dest = os.path.join(POLICY_ROOT, name)
+        with open(os.path.join(dest, "MANIFEST.json")) as f:
+            manifest = json.load(f)
+    files = manifest["files"]
+    if {k for k in files if k.endswith(".onnx")} != {os.path.basename(k) for k in glob.glob(dest + "/*.onnx")}:
+        raise ValueError("Installed policies differ from the manifest")
+    for path, expected in files.items():
+        if os.path.basename(path) != path:
+            raise ValueError("Invalid manifest filename")
+        if file_sha(os.path.join(dest, path)) != expected:
+            raise ValueError(f"{name}/{path} differs from its manifest")
+    flags = os.path.join(dest, "brain-args")
+    actual_args = []
+    if os.path.isfile(flags):
+        with open(flags) as f:
+            actual_args = f.read().split()
+    if actual_args != list(manifest.get("brain_args") or []):
+        raise ValueError("Launcher arguments differ from the manifest")
+    verified = {k: v for k, v in files.items() if k.endswith(".onnx")}
+    current, hashes = running_policy()
+    loaded = current == dest and all(hashes.get(k) in (v, v[:16]) for k, v in verified.items())
+    if not loaded and current is not None:
+        cmd = read() or {}
+        mode = cmd.get("mode")
+        if mode == "walk":
+            if any(cmd.get(k) for k in ("vx", "vy", "vtheta")) or time.time() - os.stat(PATH).st_mtime < 2:
+                raise ValueError("Release the walking controls for two seconds before switching")
+        elif mode not in ("off", "stand", "monitor"):
+            raise ValueError("The robot is busy; switch after the current action ends")
+        if subprocess.run(["pgrep", "-f", r"^\S*python\S* (\S*/)?(pick_map|seepick|approach)\.py( |$)"],
+                          stdout=subprocess.DEVNULL).returncode == 0:
+            raise ValueError("The robot is finding or picking a ball")
+    with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(POLICY_POINTER), delete=False) as tmp:
+        tmp.write(dest + "\n")
+    os.replace(tmp.name, POLICY_POINTER)
+    if current is None or loaded:
+        return {"selected": name, "loaded": name if current else None, "verified": verified}
+    run_brain()
+    actual, hashes = running_policy()
+    if actual != dest or not all(hashes.get(k) in (v, v[:16]) for k, v in verified.items()):
+        raise RuntimeError(f"Selected {name}; running brain reports {actual or 'no model'}")
+    return {"selected": name, "loaded": name, "verified": verified}
+
+
 def start_brain():
     """Start walk_wired.py through ~/duck-run.sh and wait for its first fresh tick; False if one already runs."""
     if brain_running():
@@ -255,9 +433,13 @@ def main():
           flush=True)
     for line in sys.stdin:
         n = None
+        active = contextlib.ExitStack()
         try:
             req = json.loads(line)
             n = req.get("n")
+            if req["op"] == "policy-list":
+                print(json.dumps({"n": n, "ok": True, "choices": policy_catalog()}), flush=True)
+                continue
             if req["op"] == "read":
                 print(json.dumps({"n": n, "ok": True, "current": read(), "notes": brain_notes(), "supply": supply(),
                                   "driver": driver()}), flush=True)
@@ -269,14 +451,20 @@ def main():
                 lease_release(req.get("id"))
                 print(json.dumps({"n": n, "ok": True, "driver": driver()}), flush=True)
                 continue
-            if req["op"] not in ("set", "merge", "supply", "take", "claim"):
+            if req["op"] not in ("set", "merge", "supply", "take", "claim", "policy"):
                 raise ValueError(f"unknown op {req['op']!r}")
+            if req["op"] != "policy" and not is_stop(req):
+                active.enter_context(policy_switch_lock(shared=True))
             refusal = lease_refusal(req)
             if refusal:
                 print(json.dumps({"n": n, "ok": False, **refusal}), flush=True)
                 continue
             if req["op"] in ("take", "claim"):
                 print(json.dumps({"n": n, "ok": True, "driver": driver()}), flush=True)
+                continue
+            if req["op"] == "policy":
+                result = select_policy(req.get("name"))
+                print(json.dumps({"n": n, "ok": True, **result, "driver": driver()}), flush=True)
                 continue
             if req["op"] == "supply":
                 restarted = set_supply(req.get("supply"))
@@ -293,6 +481,9 @@ def main():
             print(json.dumps({"n": n, "ok": True, "wrote": cmd, "started": started, "driver": driver()}), flush=True)
         except Exception as e:  # one bad request never ends the session
             print(json.dumps({"n": n, "ok": False, "error": f"{type(e).__name__}: {e}"}), flush=True)
+        finally:
+            active.close()
 
 
-main()
+if __name__ == "__main__":
+    main()
