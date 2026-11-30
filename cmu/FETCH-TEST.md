@@ -1,3 +1,27 @@
+
+
+## Optional camera detector comparison
+
+The live Fetch procedure above uses the team's YOLOE-11s `learned_target.onnx` with the `small orange ball` prompt and a confidence threshold of 0.10. Use these four ONNX exports to compare detectors on saved camera frames.
+
+| Detector | ONNX file | Offline confidence | Static mAP50–95 | Correct walk frames / 277 | Unmatched walk boxes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Original YOLOE-11s | `original_yoloe_11s.onnx` | 0.25 | 54.26% | 277 | 15 |
+| YOLOE-11s fine-tuned on domain-randomized images | `dr_yoloe.onnx` | 0.85 | 59.68% | 276 | 18 |
+| YOLO11n distilled from the fine-tuned teacher | `student_dr_teacher.onnx` | 0.95 | 54.92% | 273 | 13 |
+| YOLO11n distilled from the original teacher | `student_original_teacher.onnx` | 0.85 | 52.39% | 269 | 4 |
+
+Static AP uses 240 independently rendered MuJoCo test images. The walk results use 598 saved frames from 40 simulated Walk61 runs. The ball center was in view in 277 frames. The thresholds in the table apply to these offline comparisons.
+
+All four exports accept 640 × 384 inputs and use the fixed class `small orange ball`. The adapter pads each 640 × 360 camera image and returns boxes in original-image coordinates. The [Fetch camera detector pre-release](https://github.com/qilinxiaoxiang/microduck_rl/releases/tag/fetch-yoloe-20261130) contains the ONNX files and SHA-256 manifest.
+
+From the repository root, using a Python environment with ONNX Runtime, NumPy and OpenCV, set the model path and threshold from the table.
+
+```sh
+python3 cmu/mac/learned_target.py head_camera.jpg \
+  --model ./original_yoloe_11s.onnx --prompts 'small orange ball' \
+  --conf 0.25 --threads 2 --out boxed.jpg
+```
 # Fetch test: find the ball, walk to it, pick it up
 
 This page is the whole procedure. Hand it to your Claude Code or ChatGPT with the repo and it can update the duck and
