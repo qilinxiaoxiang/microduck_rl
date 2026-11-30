@@ -2079,6 +2079,8 @@ def main():
                    help="orange: colour+yoloe, the colour filter proposes and the learned detector decides (default); "
                         "yoloe, the learned detector alone (about 0.74 s a frame on the A7Z), also for the standing "
                         "measurement at the feet, where its box is then taken wherever it projects")
+    p.add_argument("--detector-model", metavar="ONNX", help="model path for --color orange --detector yoloe")
+    p.add_argument("--detector-conf", type=float, metavar="SCORE", help="confidence threshold for the selected detector")
     p.add_argument("--cmd", default="/tmp/duck_cmd.json")
     p.add_argument("--log", default=None, help="walk_wired log (default: the --log of the running walk_wired)")
     p.add_argument("--tries", type=int, default=3)
@@ -2127,6 +2129,11 @@ def main():
     p.add_argument("--trace", default=os.path.expanduser(f"~/duck-logs/seepick_{time.strftime('%m%d-%H%M%S')}.jsonl"))
     add_frames_args(p)
     a = p.parse_args()
+    if a.detector_model is not None or a.detector_conf is not None:
+        if a.color != "orange" or a.detector != "yoloe" or a.colour_only:
+            p.error("--detector-model and --detector-conf require --color orange --detector yoloe")
+        if a.detector_conf is not None and not 0 < a.detector_conf <= 1:
+            p.error("--detector-conf must be in (0, 1]")
     if a.fusion is None:
         a.fusion = a.pick_here is None
     if (a.direct or a.press) and a.t2:
@@ -2152,7 +2159,8 @@ def main():
     hi = tuple(int(v) for v in a.hsv_hi.split(",")) if a.hsv_hi else hi
     detect = lambda f, accept=None: orange_target.detect(f, lo, hi, ap.MIN_AREA, accept=accept)  # noqa: E731
     if a.color == "orange" and a.detector == "yoloe":   # the learned detector alone, as the walk to the ball uses it
-        detect = ap.make_detector("yoloe", lo, hi, threads=2, period0=ap.YOLOE_PERIOD0)
+        detect = ap.make_detector("yoloe", lo, hi, model=a.detector_model, conf=a.detector_conf,
+                                  threads=2, period0=ap.YOLOE_PERIOD0)
         print(f"detector: the learned detector alone ({detect.learned.model}, conf {detect.learned.conf})")
     elif a.color == "orange" and not a.colour_only:   # the ball: the colour filter proposes, the learned detector decides
         import ball_detect
