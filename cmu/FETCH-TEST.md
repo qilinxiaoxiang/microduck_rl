@@ -93,6 +93,28 @@ python3 cmu/mac/learned_target.py head_camera.jpg \
   --conf 0.25 --threads 2 --out boxed.jpg
 ```
 
+### Try a selected detector on the duck
+
+Download and unpack `fetch-yoloe-onnx-20261130.zip` from the pre-release. Use Step 3 to put the updated `seepick.py` on the duck. From your laptop, copy the one ONNX file you want to try. This example uses the student trained by the DR teacher.
+
+```sh
+ssh radxa@DUCK_IP 'mkdir -p ~/duck-vision'
+scp student_dr_teacher.onnx radxa@DUCK_IP:duck-vision/
+```
+
+In the Radxa SSH session, use `--observe` to see detections for 15 seconds without moving. Set `MODEL` and `CONF` from the table for a different variant.
+
+```sh
+cd ~/rt/microduck-sim/guide/firmware/mac
+PY=/home/radxa/.venvs/duck-policy/bin/python
+MODEL="$HOME/duck-vision/student_dr_teacher.onnx"
+CONF=0.95
+"$PY" seepick.py --color orange --detector yoloe --observe 15 \
+  --detector-model "$MODEL" --detector-conf "$CONF"
+```
+
+For the full Fetch test, append `--detector-model "$MODEL" --detector-conf "$CONF"` to the `seepick.py` command in Step 5. Omit both flags to use the team detector and its default threshold.
+
 ## Goal
 
 A single video: say the duck's name, it finds the ball, brings it back.
